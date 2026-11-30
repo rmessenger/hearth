@@ -85,8 +85,11 @@ class LibraryRepository(private val context: Context) {
                     else -> null
                 }
             }.toSet()
-            val metadataCurrent = preferences.getInt("metadataVersion", 0) == METADATA_VERSION
-            val result = withContext(Dispatchers.IO) { scanTree(rootUri, if (metadataCurrent) previous else emptyList(), checked) }
+            val cachedVersion = preferences.getInt("metadataVersion", 0)
+            val cachedBooks = if (cachedVersion in 1..METADATA_VERSION) previous else emptyList()
+            val result = withContext(Dispatchers.IO) {
+                scanTree(rootUri, cachedBooks, checked, refreshMp3 = cachedVersion == 1)
+            }
             if (root != rootUri) return
             result.positions.forEach { (id, imported) ->
                 if (!preferences.contains("progress:$id") && !preferences.contains("positionChecked:$id")) {
@@ -97,8 +100,10 @@ class LibraryRepository(private val context: Context) {
             val previousById = previous.associateBy { it.id }
             val discoveredAt = System.currentTimeMillis()
             val books = result.books.map { it.copy(addedAt = previousById[it.id]?.addedAt ?: discoveredAt) }
-            if (books != previous) preferences.edit().putString("catalog", encodeBooks(books).toString()).apply()
-            preferences.edit().putInt("metadataVersion", METADATA_VERSION).apply()
+            if (books != previous || cachedVersion != METADATA_VERSION) {
+                preferences.edit().putString("catalog", encodeBooks(books).toString())
+                    .putInt("metadataVersion", METADATA_VERSION).apply()
+            }
             mutableLibrary.value = LibraryState(books, scannedAt = System.currentTimeMillis())
         } catch (error: SecurityException) {
             mutableLibrary.value = mutableLibrary.value.copy(scanning = false, error = "Folder access expired. Choose your audiobook folder again in Settings.")
@@ -115,10 +120,11 @@ class LibraryRepository(private val context: Context) {
         fun lastModified(): Long = modified
     }
     private data class ScanResult(val books: List<Book>, val positions: Map<String, BookProgress?>)
-    private suspend fun scanTree(uri: Uri, previous: List<Book>, checked: Set<String>): ScanResult {
+    private suspend fun scanTree(uri: Uri, previous: List<Book>, checked: Set<String>, refreshMp3: Boolean): ScanResult {
         val tree = DocumentFile.fromTreeUri(context, uri) ?: throw IOException("Folder unavailable")
         if (!tree.exists()) throw IOException("Folder unavailable")
-        val oldTracks = previous.flatMap { it.tracks }.associateBy { it.uri }
+        val oldTracks = previous.flatMap { it.tracks }
+            .filterNot { refreshMp3 && it.name.endsWith(".mp3", ignoreCase = true) }.associateBy { it.uri }
         val books = mutableListOf<Book>()
         val positions = mutableMapOf<String, BookProgress?>()
         suspend fun walk(folder: Entry, depth: Int) {
@@ -201,7 +207,14 @@ class LibraryRepository(private val context: Context) {
             }
         } catch (_: IllegalArgumentException) { /* Keep unreadable tracks visible so playback can report the problem. */ }
         var chapters = emptyList<Chapter>()
-        if (file.name.orEmpty().substringAfterLast('.').lowercase() in setOf("m4b", "m4a", "mp4")) {
+        val extension = file.name.orEmpty().substringAfterLast('.').lowercase()
+        if (extension == "mp3") {
+            chapters = try {
+                context.contentResolver.openInputStream(file.uri)?.use(Mp3Chapters::read).orEmpty()
+            } catch (_: IOException) {
+                emptyList()
+            }
+        } else if (extension in setOf("m4b", "m4a", "mp4")) {
             try {
                 context.contentResolver.openFileDescriptor(file.uri, "r")?.use { descriptor ->
                     FileInputStream(descriptor.fileDescriptor).channel.use { channel ->
@@ -219,7 +232,7 @@ class LibraryRepository(private val context: Context) {
         key.removePrefix("progress:") to decodeProgress(JSONObject(preferences.getString(key, "{}")!!))
     }
     companion object {
-        private const val METADATA_VERSION = 1
+        private const val METADATA_VERSION = 2
         val AUDIO_EXTENSIONS = setOf("mp3", "m4b", "m4a", "aac", "ogg", "opus", "flac", "wav", "mp4")
         fun encodeBooks(books: List<Book>): JSONArray = JSONArray().apply {
             books.forEach { book -> put(JSONObject().put("id", book.id).put("title", book.title).put("author", book.author).put("cover", book.cover).put("addedAt", book.addedAt).put("coverAspectRatio", book.coverAspectRatio)

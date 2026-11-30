@@ -382,18 +382,16 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
             } else LazyColumn(state = listState, contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(books, key = { it.id }) { book ->
                     val state = progress[book.id] ?: BookProgress()
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, onClick = { open(book) }) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Cover(book, Modifier.width(84.dp).aspectRatio(book.coverRatio))
-                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                Text(state.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp)
-                                Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
-                                if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                                Text("${BookMath.remaining(book.durationMs - BookMath.absolute(book, state.trackUri, state.positionMs), state.speed)} left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                BookProgressBar(book, state, Modifier.padding(top = 8.dp))
-                            }
-                            BookStatusMenu(book, state.status, setBookStatus)
+                    Row(Modifier.fillMaxWidth().clickable { open(book) }, verticalAlignment = Alignment.CenterVertically) {
+                        Cover(book, Modifier.width(100.dp).aspectRatio(book.coverRatio))
+                        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                            Text(state.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp)
+                            Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
+                            if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            Text("${BookMath.remaining(book.durationMs - BookMath.absolute(book, state.trackUri, state.positionMs), state.speed)} left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            BookProgressBar(book, state, Modifier.padding(top = 8.dp))
                         }
+                        BookStatusMenu(book, state.status, setBookStatus)
                     }
                 }
             }

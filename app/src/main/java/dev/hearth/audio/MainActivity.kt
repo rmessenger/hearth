@@ -343,13 +343,14 @@ private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgr
                 items(books, key = { it.id }) { book ->
                     val state = progress[book.id] ?: BookProgress()
                     Column(Modifier.clickable { open(book) }) {
-                        Cover(book, Modifier.fillMaxWidth().aspectRatio(book.coverRatio))
-                        Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(state.status, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                            BookStatusMenu(book, state.status, setBookStatus)
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Cover(book, Modifier.fillMaxWidth().aspectRatio(book.coverRatio),
+                                progress = if (state.status == "Started") bookProgressFraction(book, state) else null)
+                            BookStatusMenu(book, state.status, setBookStatus, onCover = true)
                         }
-                        BookProgressBar(book, state)
+                        Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                        Text(state.status, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else LazyColumn(state = listState, contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -388,11 +389,13 @@ private val BookStatuses = listOf("New", "Started", "Finished")
 private val LibraryStatuses = listOf("All") + BookStatuses
 
 @Composable
-private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String) -> Unit) {
+private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String) -> Unit, onCover: Boolean = false) {
     var expanded by remember(book.id) { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Rounded.MoreVert, "Options for ${book.title}")
+            Icon(Icons.Rounded.MoreVert, "Options for ${book.title}",
+                modifier = if (onCover) Modifier.size(30.dp).background(Color.Black.copy(alpha = 0.60f), CircleShape).padding(5.dp) else Modifier,
+                tint = if (onCover) Color.White else LocalContentColor.current)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
             modifier = Modifier.widthIn(min = 168.dp).selectableGroup(),
@@ -510,10 +513,13 @@ private fun LibrarySearchField(search: TextFieldState, modifier: Modifier) {
         lineLimits = TextFieldLineLimits.SingleLine, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), shape = RoundedCornerShape(12.dp))
 }
 
+private fun bookProgressFraction(book: Book, state: BookProgress): Float =
+    (BookMath.absolute(book, state.trackUri, state.positionMs).toFloat() / book.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+
 @Composable
 private fun BookProgressBar(book: Book, state: BookProgress, modifier: Modifier = Modifier) {
     if (state.status == "Started") LinearProgressIndicator(
-        progress = { (BookMath.absolute(book, state.trackUri, state.positionMs).toFloat() / book.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) },
+        progress = { bookProgressFraction(book, state) },
         modifier = modifier.fillMaxWidth().height(3.dp), drawStopIndicator = {})
 }
 
@@ -521,7 +527,7 @@ private fun BookProgressBar(book: Book, state: BookProgress, modifier: Modifier 
 private val coverPlaceholderKeys = android.util.LruCache<String, MemoryCache.Key>(128)
 
 @Composable
-private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, source: CoverSource = CoverSource.Library) {
+private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, source: CoverSource = CoverSource.Library, progress: Float? = null) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val width = minOf(maxWidth, maxHeight * book.coverRatio)
         Box(coverTransition(book.id, source).size(width, width / book.coverRatio).clip(RoundedCornerShape(16.dp))
@@ -538,6 +544,12 @@ private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, sou
             } else Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = Gold, modifier = Modifier.size(32.dp))
                 if (showTitle) Text(book.title.take(50), Modifier.padding(top = 8.dp), color = Cream, fontFamily = FontFamily.Serif, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            if (progress != null) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(5.dp)
+                    .progressSemantics(progress).background(Color.Black.copy(alpha = 0.55f))) {
+                    Spacer(Modifier.fillMaxHeight().fillMaxWidth(progress).background(Gold))
+                }
             }
         }
     }

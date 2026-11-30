@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -69,6 +70,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import coil.compose.AsyncImage
+import coil.memory.MemoryCache
+import coil.request.ImageRequest
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -131,18 +134,38 @@ fun Hearth(repo: LibraryRepository) {
             }
         }
         fun command(action: String, args: Bundle = Bundle.EMPTY) { controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args) }
-        fun viewBook(book: Book) {
-            selectedId = book.id
-            screen = "Player"
-        }
         val currentBook = library.books.firstOrNull { it.id == playback.bookId }
         val selectedBook = library.books.firstOrNull { it.id == selectedId } ?: currentBook
         val viewingActiveBook = selectedBook != null && selectedBook.id == currentBook?.id
+        fun playbackFor(book: Book?, saved: BookProgress) =
+            if (book != null && book.id == currentBook?.id) playback else PlaybackState(
+                bookId = book?.id.orEmpty(), trackIndex = book?.tracks?.indexOfFirst { it.uri == saved.trackUri }?.coerceAtLeast(0) ?: 0,
+                positionMs = saved.positionMs, speed = saved.speed)
         val viewedProgress = progress[selectedBook?.id] ?: BookProgress()
-        val viewedPlayback = if (viewingActiveBook) playback else PlaybackState(
-            bookId = selectedBook?.id.orEmpty(),
-            trackIndex = selectedBook?.tracks?.indexOfFirst { it.uri == viewedProgress.trackUri }?.coerceAtLeast(0) ?: 0,
-            positionMs = viewedProgress.positionMs, speed = viewedProgress.speed)
+        val viewedPlayback = playbackFor(selectedBook, viewedProgress)
+        var flight by remember { mutableStateOf<CoverFlight?>(null) }
+        var returnScreen by rememberSaveable { mutableStateOf("Library") }
+        var returnBookId by rememberSaveable { mutableStateOf("") }
+        fun navigate(destination: String) {
+            flight = null
+            screen = destination
+        }
+        fun openPlayer(book: Book) {
+            returnScreen = screen
+            returnBookId = if (screen == "Library") "" else selectedId
+            flight = CoverFlight(book.id, if (book.id == currentBook?.id) CoverSource.MiniPlayer else CoverSource.Library)
+            selectedId = book.id
+            screen = "Player"
+        }
+        fun back() {
+            if (screen == "Player") {
+                flight = selectedBook?.let { CoverFlight(it.id, if (viewingActiveBook) CoverSource.MiniPlayer else CoverSource.Library) }
+                screen = returnScreen
+                if (returnBookId.isNotEmpty()) selectedId = returnBookId
+                returnScreen = "Library"
+                returnBookId = ""
+            } else navigate(if (screen in listOf("Bookmarks", "Characters", "History", "Chapters")) "Player" else "Library")
+        }
         fun seekViewedBook(index: Int, position: Long) {
             val book = selectedBook ?: return
             val track = book.tracks.getOrNull(index) ?: return
@@ -166,13 +189,20 @@ fun Hearth(repo: LibraryRepository) {
             }
             dialog = name
         }
-        BackHandler(screen != "Library") { screen = if (screen in listOf("Bookmarks", "Characters", "History", "Chapters")) "Player" else "Library" }
-        // Avoid a first frame measured with the previous screen’s bars.
-        key(screen) {
+        BackHandler(screen != "Library") { back() }
+        val page = BookPage(screen, if (screen in listOf("Player", "Bookmarks", "Characters", "History", "Chapters")) selectedId else null)
+        var miniPlayerHeight by remember { mutableIntStateOf(0) }
+        BookNavigation(page, flight, miniPlayerHeight) { visiblePage, headerOverlay, barOverlay ->
+            val libraryHeader = headerOverlay.background(MaterialTheme.colorScheme.background)
+            val pageScreen = visiblePage.screen
+            val pageBook = library.books.firstOrNull { it.id == visiblePage.bookId } ?: currentBook
+            val pageActive = pageBook != null && pageBook.id == currentBook?.id
+            val pageProgress = progress[pageBook?.id] ?: BookProgress()
+            val pagePlayback = playbackFor(pageBook, pageProgress)
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbar) },
                 topBar = {
-                    if (screen == "Library") Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = if (landscape) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (pageScreen == "Library") Row(libraryHeader.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = if (landscape) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Image(painterResource(R.drawable.ic_hearth), null, Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Pine))
                         Text("hearth", Modifier.padding(start = 10.dp).then(if (landscape) Modifier else Modifier.weight(1f)), fontFamily = FontFamily.Serif, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                         if (landscape) {
@@ -181,21 +211,21 @@ fun Hearth(repo: LibraryRepository) {
                             else Spacer(Modifier.weight(1f))
                         }
                         CastButton()
-                        IconButton(onClick = { screen = "Settings" }) { Icon(Icons.Rounded.Settings, "Settings") }
+                        IconButton(onClick = { navigate("Settings") }) { Icon(Icons.Rounded.Settings, "Settings") }
                     } else TopAppBar(title = {
                         Column {
-                            Text(if (screen == "Player") { if (viewingActiveBook) "Now listening" else "Book details" } else screen, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (screen == "Player" && viewingActiveBook && playback.castDevice != null) Text("Casting to ${playback.castDevice}",
+                            Text(if (pageScreen == "Player") { if (pageActive) "Now listening" else "Book details" } else pageScreen, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (pageScreen == "Player" && pageActive && playback.castDevice != null) Text("Casting to ${playback.castDevice}",
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }, navigationIcon = {
-                        IconButton(onClick = { screen = if (screen in listOf("Bookmarks", "Characters", "History", "Chapters")) "Player" else "Library" }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                    }, actions = { if (screen == "Player" && viewingActiveBook) CastButton(); if (screen == "Player" && selectedBook != null) IconButton(onClick = { dialog = "Book options" }) { Icon(Icons.Rounded.MoreVert, "Book options") } })
+                        IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                    }, actions = { if (pageScreen == "Player" && pageActive) CastButton(); if (pageScreen == "Player" && pageBook != null) IconButton(onClick = { dialog = "Book options" }) { Icon(Icons.Rounded.MoreVert, "Book options") } })
                 },
                 bottomBar = {
-                    if ((screen != "Player" || !viewingActiveBook) && currentBook != null) Surface(color = Pine, contentColor = Cream, tonalElevation = 6.dp) {
-                        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).navigationBarsPadding().clickable { selectedId = currentBook.id; screen = "Player" }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Cover(currentBook, Modifier.size(48.dp))
+                    if ((pageScreen != "Player" || !pageActive) && currentBook != null) Surface(modifier = barOverlay.onSizeChanged { miniPlayerHeight = it.height }, color = Pine, contentColor = Cream, tonalElevation = 6.dp) {
+                        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).navigationBarsPadding().clickable { openPlayer(currentBook) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Cover(currentBook, Modifier.size(48.dp), source = CoverSource.MiniPlayer)
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(currentBook.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                                 Text("${BookMath.time(playback.positionMs)} · ${playback.speed}×", fontSize = 12.sp, color = Gold)
@@ -206,29 +236,29 @@ fun Hearth(repo: LibraryRepository) {
                 }
             ) { padding ->
                 Box(Modifier.padding(padding).fillMaxSize()) {
-                    when (screen) {
+                    when (pageScreen) {
                         "Library" -> libraryViewState.SaveableStateProvider("Library") {
-                            LibraryScreen(library, progress, repo.root != null, { pickFolder.launch(repo.root) }, { book -> viewBook(book) }, { book -> selectedId = book.id; dialog = "Book options" },
+                            LibraryScreen(library, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, { book -> selectedId = book.id; dialog = "Book options" },
                                 libraryGrid, { value -> libraryGrid = value; repo.preferences.edit().putBoolean("libraryGrid", value).apply() },
-                                librarySearch, libraryFilter, { libraryFilter = it }, showSearchControls = !landscape)
+                                librarySearch, libraryFilter, { libraryFilter = it }, showSearchControls = !landscape, headerModifier = libraryHeader)
                         }
-                        "Player" -> if (selectedBook != null) PlayerScreen(selectedBook, viewedPlayback,
+                        "Player" -> if (pageBook != null) PlayerScreen(pageBook, pagePlayback,
                             toggle = {
-                                if (viewingActiveBook) { if (playback.playing) controller?.pause() else controller?.play() }
-                                else command(PlaybackService.OPEN, Bundle().apply { putString("book", selectedBook.id); putBoolean("play", true) })
+                                if (pageActive) { if (playback.playing) controller?.pause() else controller?.play() }
+                                else command(PlaybackService.OPEN, Bundle().apply { putString("book", pageBook.id); putBoolean("play", true) })
                             },
                             skip = { delta ->
-                                if (viewingActiveBook) command(PlaybackService.SKIP, Bundle().apply { putLong("delta", delta) })
-                                else seekViewedBook(BookMath.absolute(selectedBook, viewedProgress.trackUri, viewedPlayback.positionMs) + delta)
+                                if (pageActive) command(PlaybackService.SKIP, Bundle().apply { putLong("delta", delta) })
+                                else seekViewedBook(BookMath.absolute(pageBook, pageProgress.trackUri, pagePlayback.positionMs) + delta)
                             },
                             seek = { seekViewedBook(it) },
-                            action = { name -> when (name) { "Speed", "Sleep timer", "Add bookmark", "Sound" -> showDialog(name); else -> screen = name } },
-                            browsing = !viewingActiveBook)
-                            else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { screen = "Library" })
-                        "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { screen = "Listening statistics" })
+                            action = { name -> when (name) { "Speed", "Sleep timer", "Add bookmark", "Sound" -> showDialog(name); else -> navigate(name) } },
+                            browsing = !pageActive)
+                            else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { navigate("Library") })
+                        "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { navigate("Listening statistics") })
                         "Listening statistics" -> StatisticsScreen(library.books, progress)
-                        "Bookmarks", "History", "Characters", "Chapters" -> if (selectedBook != null) NotesScreen(screen, selectedBook, viewedProgress, viewedPlayback, repo,
-                            { index, position -> seekViewedBook(index, position); screen = "Player" }, { showDialog(it) })
+                        "Bookmarks", "History", "Characters", "Chapters" -> if (pageBook != null) NotesScreen(pageScreen, pageBook, pageProgress, pagePlayback, repo,
+                            { index, position -> seekViewedBook(index, position); navigate("Player") }, { showDialog(it) })
                     }
                 }
             }
@@ -260,14 +290,14 @@ fun Hearth(repo: LibraryRepository) {
 
 @Composable
 private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, options: (Book) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
-    search: TextFieldState, filter: String, setFilter: (String) -> Unit, showSearchControls: Boolean) {
+    search: TextFieldState, filter: String, setFilter: (String) -> Unit, showSearchControls: Boolean, headerModifier: Modifier) {
     val query = search.text.toString()
     var sort by rememberSaveable { mutableStateOf("Recent") }
     var sortMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 24.dp)) {
+        Column(headerModifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             if (library.error != null) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
                 Text(library.error, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
             }
@@ -285,15 +315,17 @@ private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgr
         } else if (!hasFolder || (library.books.isEmpty() && !library.scanning)) {
             EmptyState(if (hasFolder) "Your next chapter awaits" else "Make yourself at home", if (hasFolder) "Add audiobook folders here and they’ll appear automatically. MP3, M4B, FLAC, and more." else "Choose the folder where your audiobooks live. Your stories and listening progress stay on this device.", if (hasFolder) "Change folder" else "Choose audiobook folder", chooseFolder)
         } else {
-            if (showSearchControls) LibrarySearchControls(search, filter, setFilter,
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    TextButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(sort) }
-                    DropdownMenu(sortMenu, { sortMenu = false }) { listOf("Recent", "Title").forEach { label -> DropdownMenuItem({ Text(label) }, { sort = label; sortMenu = false }) } }
+            Column(headerModifier.fillMaxWidth()) {
+                if (showSearchControls) LibrarySearchControls(search, filter, setFilter,
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        TextButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(sort) }
+                        DropdownMenu(sortMenu, { sortMenu = false }) { listOf("Recent", "Title").forEach { label -> DropdownMenuItem({ Text(label) }, { sort = label; sortMenu = false }) } }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { setGrid(!grid) }) { Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, if (grid) "List view" else "Grid view") }
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { setGrid(!grid) }) { Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, if (grid) "List view" else "Grid view") }
             }
             val books = library.books.filter { book -> (filter == "All" || (progress[book.id]?.status ?: "New") == filter) && (book.title.contains(query, true) || book.author.contains(query, true)) }.let { books ->
                 when (sort) { "Recent" -> BookMath.byRecency(books, progress); else -> books.sortedWith { a, b -> BookMath.naturalOrder.compare(a.title, b.title) } }
@@ -444,14 +476,25 @@ private fun BookProgressBar(book: Book, state: BookProgress, modifier: Modifier 
         modifier = modifier.fillMaxWidth().height(3.dp), drawStopIndicator = {})
 }
 
+// Keep Coil’s result keys so another cover size can display the same bitmap during loading.
+private val coverPlaceholderKeys = android.util.LruCache<String, MemoryCache.Key>(128)
+
 @Composable
-private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true) {
+private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, source: CoverSource = CoverSource.Library) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val width = minOf(maxWidth, maxHeight * book.coverRatio)
-        Box(Modifier.size(width, width / book.coverRatio).clip(RoundedCornerShape(16.dp))
+        Box(coverTransition(book.id, source).size(width, width / book.coverRatio).clip(RoundedCornerShape(16.dp))
             .background(Brush.linearGradient(listOf(Pine, Color(0xFF496557)))), contentAlignment = Alignment.Center) {
-            if (book.cover != null) AsyncImage(book.cover, "Cover of ${book.title}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            else Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (book.cover != null) {
+                val context = LocalContext.current
+                val request = remember(context, book.cover) {
+                    ImageRequest.Builder(context).data(book.cover)
+                        .placeholderMemoryCacheKey(coverPlaceholderKeys.get(book.cover))
+                        .build()
+                }
+                AsyncImage(request, "Cover of ${book.title}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                    onSuccess = { loaded -> loaded.result.memoryCacheKey?.let { coverPlaceholderKeys.put(book.cover, it) } })
+            } else Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = Gold, modifier = Modifier.size(32.dp))
                 if (showTitle) Text(book.title.take(50), Modifier.padding(top = 8.dp), color = Cream, fontFamily = FontFamily.Serif, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
@@ -520,11 +563,11 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
             }
         }
         if (landscape) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            PlayerBookHeader(book, Modifier.weight(0.36f).fillMaxHeight())
+            PlayerBookHeader(book, if (browsing) CoverSource.Library else CoverSource.MiniPlayer, Modifier.weight(0.36f).fillMaxHeight())
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(0.64f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { controls() }
         } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            PlayerBookHeader(book, Modifier.weight(1f).fillMaxWidth())
+            PlayerBookHeader(book, if (browsing) CoverSource.Library else CoverSource.MiniPlayer, Modifier.weight(1f).fillMaxWidth())
             controls()
         }
     }
@@ -534,14 +577,14 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
 }
 
 @Composable
-private fun PlayerBookHeader(book: Book, modifier: Modifier) {
+private fun PlayerBookHeader(book: Book, source: CoverSource, modifier: Modifier) {
     BoxWithConstraints(modifier) {
         val short = maxHeight < 120.dp * LocalDensity.current.fontScale
         val singleLine = maxHeight < 80.dp * LocalDensity.current.fontScale
         Column(Modifier.fillMaxSize().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
                 val size = minOf(maxHeight, maxWidth, 280.dp)
-                if (size >= 64.dp) Cover(book, Modifier.width(minOf(maxWidth, 280.dp)).height(maxHeight), showTitle = size >= 160.dp)
+                if (size >= 64.dp) Cover(book, Modifier.width(minOf(maxWidth, 280.dp)).height(maxHeight), showTitle = size >= 160.dp, source = source)
             }
             Text(book.title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                 maxLines = if (singleLine) 1 else 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)

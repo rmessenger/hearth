@@ -58,6 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
@@ -181,6 +184,9 @@ fun Hearth(repo: LibraryRepository) {
                 seekViewedBook(index, position)
             }
         }
+        fun setBookStatus(book: Book, status: String) {
+            repo.updateProgress(book.id) { it.copy(status = status) }
+        }
         fun showDialog(name: String) {
             if (name == "Add bookmark" && selectedBook != null) {
                 selectedBook.tracks.getOrNull(viewedPlayback.trackIndex)?.let {
@@ -220,7 +226,10 @@ fun Hearth(repo: LibraryRepository) {
                         }
                     }, navigationIcon = {
                         IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                    }, actions = { if (pageScreen == "Player" && pageActive) CastButton(); if (pageScreen == "Player" && pageBook != null) IconButton(onClick = { dialog = "Book options" }) { Icon(Icons.Rounded.MoreVert, "Book options") } })
+                    }, actions = {
+                        if (pageScreen == "Player" && pageActive) CastButton()
+                        if (pageScreen == "Player" && pageBook != null) BookStatusMenu(pageBook, pageProgress.status, ::setBookStatus)
+                    })
                 },
                 bottomBar = {
                     if ((pageScreen != "Player" || !pageActive) && currentBook != null) Surface(modifier = barOverlay.onSizeChanged { miniPlayerHeight = it.height }, color = Pine, contentColor = Cream, tonalElevation = 6.dp) {
@@ -238,7 +247,7 @@ fun Hearth(repo: LibraryRepository) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     when (pageScreen) {
                         "Library" -> libraryViewState.SaveableStateProvider("Library") {
-                            LibraryScreen(library, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, { book -> selectedId = book.id; dialog = "Book options" },
+                            LibraryScreen(library, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus,
                                 libraryGrid, { value -> libraryGrid = value; repo.preferences.edit().putBoolean("libraryGrid", value).apply() },
                                 librarySearch, libraryFilter, { libraryFilter = it }, showSearchControls = !landscape, headerModifier = libraryHeader)
                         }
@@ -282,14 +291,13 @@ fun Hearth(repo: LibraryRepository) {
                     if (book != null) repo.updateProgress(book.id) { it.copy(characters = it.characters + CharacterNote(UUID.randomUUID().toString(), name, note)) }
                     dialog = null
                 }, { dialog = null })
-                "Book options" -> if (book != null) ChoiceDialog(book.title, listOf("Mark as New", "Mark as Started", "Mark as Finished"), { value -> repo.updateProgress(book.id) { it.copy(status = value.removePrefix("Mark as ")) }; dialog = null }, { dialog = null })
             }
         }
     }
 }
 
 @Composable
-private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, options: (Book) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
+private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
     search: TextFieldState, filter: String, setFilter: (String) -> Unit, showSearchControls: Boolean, headerModifier: Modifier) {
     val query = search.text.toString()
     var sort by rememberSaveable { mutableStateOf("Recent") }
@@ -337,7 +345,10 @@ private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgr
                     Column(Modifier.clickable { open(book) }) {
                         Cover(book, Modifier.fillMaxWidth().aspectRatio(book.coverRatio))
                         Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) { Text(state.status, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall); IconButton(onClick = { options(book) }) { Icon(Icons.Rounded.MoreHoriz, "Options for ${book.title}") } }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(state.status, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                            BookStatusMenu(book, state.status, setBookStatus)
+                        }
                         BookProgressBar(book, state)
                     }
                 }
@@ -354,7 +365,7 @@ private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgr
                                 Text("${BookMath.remaining(book.durationMs - BookMath.absolute(book, state.trackUri, state.positionMs), state.speed)} left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 BookProgressBar(book, state, Modifier.padding(top = 8.dp))
                             }
-                            IconButton(onClick = { options(book) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Rounded.MoreVert, "Options for ${book.title}") }
+                            BookStatusMenu(book, state.status, setBookStatus)
                         }
                     }
                 }
@@ -373,7 +384,37 @@ private object LibraryGridCells : GridCells {
     }
 }
 
-private val LibraryStatuses = listOf("All", "New", "Started", "Finished")
+private val BookStatuses = listOf("New", "Started", "Finished")
+private val LibraryStatuses = listOf("All") + BookStatuses
+
+@Composable
+private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String) -> Unit) {
+    var expanded by remember(book.id) { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.MoreVert, "Options for ${book.title}")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 168.dp).selectableGroup(),
+            shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+            Text("Book status", Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() },
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            for (option in BookStatuses) {
+                val isCurrent = option == status
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        expanded = false
+                        if (!isCurrent) setStatus(book, option)
+                    },
+                    modifier = Modifier.semantics { role = Role.RadioButton; selected = isCurrent },
+                    trailingIcon = if (isCurrent) { {
+                        Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
+                    } } else null)
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
@@ -41,8 +42,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
@@ -113,6 +116,15 @@ fun Hearth(repo: LibraryRepository) {
         val libraryViewState = rememberSaveableStateHolder()
         val librarySearch = rememberTextFieldState()
         var libraryFilter by rememberSaveable { mutableStateOf("All") }
+        val listState = rememberLazyListState()
+        val gridState = rememberLazyGridState()
+        val query = librarySearch.text.toString()
+        val filteredBooks = remember(library.books, progress, query, libraryFilter) {
+            library.books.filter { book ->
+                (libraryFilter == "All" || (progress[book.id]?.status ?: "New") == libraryFilter) &&
+                    (book.title.contains(query, true) || book.author.contains(query, true))
+            }
+        }
         val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         var dialog by rememberSaveable { mutableStateOf<String?>(null) }
         var selectedId by rememberSaveable { mutableStateOf("") }
@@ -199,7 +211,20 @@ fun Hearth(repo: LibraryRepository) {
         val page = BookPage(screen, if (screen in listOf("Player", "Bookmarks", "Characters", "History", "Chapters")) selectedId else null)
         var miniPlayerHeight by remember { mutableIntStateOf(0) }
         BookNavigation(page, flight, miniPlayerHeight) { visiblePage, headerOverlay, barOverlay ->
-            val libraryHeader = headerOverlay.background(MaterialTheme.colorScheme.background)
+            val libraryHeader = if (visiblePage.screen == "Library") {
+                val restingColor = MaterialTheme.colorScheme.background
+                val scrolledColor = if (dark) Color(0xFF1F312A) else MaterialTheme.colorScheme.surfaceContainer
+                headerOverlay.drawBehind {
+                    val fadeDistance = 64.dp.toPx()
+                    val fraction = when {
+                        filteredBooks.isEmpty() -> 0f
+                        libraryGrid && gridState.firstVisibleItemIndex == 0 -> gridState.firstVisibleItemScrollOffset / fadeDistance
+                        !libraryGrid && listState.firstVisibleItemIndex == 0 -> listState.firstVisibleItemScrollOffset / fadeDistance
+                        else -> 1f
+                    }
+                    drawRect(lerp(restingColor, scrolledColor, fraction.coerceIn(0f, 1f)))
+                }
+            } else headerOverlay
             val pageScreen = visiblePage.screen
             val pageBook = library.books.firstOrNull { it.id == visiblePage.bookId } ?: currentBook
             val pageActive = pageBook != null && pageBook.id == currentBook?.id
@@ -209,7 +234,8 @@ fun Hearth(repo: LibraryRepository) {
                 snackbarHost = { SnackbarHost(snackbar) },
                 topBar = {
                     if (pageScreen == "Library") Row(libraryHeader.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = if (landscape) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Image(painterResource(R.drawable.ic_hearth), null, Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Pine))
+                        val logoBackground = if (dark) Color(0xFF2D4137) else Pine
+                        Image(painterResource(R.drawable.ic_hearth), null, Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(logoBackground))
                         Text("hearth", Modifier.padding(start = 10.dp).then(if (landscape) Modifier else Modifier.weight(1f)), fontFamily = FontFamily.Serif, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                         if (landscape) {
                             if (repo.root != null && library.books.isNotEmpty()) LibrarySearchControls(librarySearch, libraryFilter, { libraryFilter = it },
@@ -247,9 +273,9 @@ fun Hearth(repo: LibraryRepository) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     when (pageScreen) {
                         "Library" -> libraryViewState.SaveableStateProvider("Library") {
-                            LibraryScreen(library, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus,
+                            LibraryScreen(library, filteredBooks, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus,
                                 libraryGrid, { value -> libraryGrid = value; repo.preferences.edit().putBoolean("libraryGrid", value).apply() },
-                                librarySearch, libraryFilter, { libraryFilter = it }, showSearchControls = !landscape, headerModifier = libraryHeader)
+                                listState, gridState, librarySearch, libraryFilter, { libraryFilter = it }, showSearchControls = !landscape, headerModifier = libraryHeader)
                         }
                         "Player" -> if (pageBook != null) PlayerScreen(pageBook, pagePlayback,
                             toggle = {
@@ -297,13 +323,10 @@ fun Hearth(repo: LibraryRepository) {
 }
 
 @Composable
-private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
-    search: TextFieldState, filter: String, setFilter: (String) -> Unit, showSearchControls: Boolean, headerModifier: Modifier) {
-    val query = search.text.toString()
+private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
+    listState: LazyListState, gridState: LazyGridState, search: TextFieldState, filter: String, setFilter: (String) -> Unit, showSearchControls: Boolean, headerModifier: Modifier) {
     var sort by rememberSaveable { mutableStateOf("Recent") }
     var sortMenu by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
     Column(Modifier.fillMaxSize()) {
         Column(headerModifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             if (library.error != null) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
@@ -335,8 +358,8 @@ private fun LibraryScreen(library: LibraryState, progress: Map<String, BookProgr
                     IconButton(onClick = { setGrid(!grid) }) { Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, if (grid) "List view" else "Grid view") }
                 }
             }
-            val books = library.books.filter { book -> (filter == "All" || (progress[book.id]?.status ?: "New") == filter) && (book.title.contains(query, true) || book.author.contains(query, true)) }.let { books ->
-                when (sort) { "Recent" -> BookMath.byRecency(books, progress); else -> books.sortedWith { a, b -> BookMath.naturalOrder.compare(a.title, b.title) } }
+            val books = remember(filteredBooks, progress, sort) {
+                when (sort) { "Recent" -> BookMath.byRecency(filteredBooks, progress); else -> filteredBooks.sortedWith { a, b -> BookMath.naturalOrder.compare(a.title, b.title) } }
             }
             if (books.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No books match this view.") }
             else if (grid) LazyVerticalGrid(LibraryGridCells, state = gridState, contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {

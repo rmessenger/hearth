@@ -4,7 +4,6 @@ package dev.hearth.audio
 
 import android.content.ComponentName
 import android.content.Intent
-import android.content.res.Configuration
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.ui.viewinterop.AndroidView
@@ -19,6 +18,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -27,7 +31,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.CircleShape
@@ -50,11 +53,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +68,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -116,8 +116,12 @@ fun Hearth(repo: LibraryRepository) {
         val libraryViewState = rememberSaveableStateHolder()
         val librarySearch = rememberTextFieldState()
         var libraryFilter by rememberSaveable { mutableStateOf("All") }
-        val listState = rememberLazyListState()
-        val gridState = rememberLazyGridState()
+        var librarySort by rememberSaveable { mutableStateOf("Recent") }
+        var searching by rememberSaveable { mutableStateOf(false) }
+        val browseList = rememberLazyListState()
+        val browseGrid = rememberLazyGridState()
+        val listState = if (searching) rememberLazyListState(browseList.firstVisibleItemIndex, browseList.firstVisibleItemScrollOffset) else browseList
+        val gridState = if (searching) rememberLazyGridState(browseGrid.firstVisibleItemIndex, browseGrid.firstVisibleItemScrollOffset) else browseGrid
         val query = librarySearch.text.toString()
         val filteredBooks = remember(library.books, progress, query, libraryFilter) {
             library.books.filter { book ->
@@ -125,7 +129,6 @@ fun Hearth(repo: LibraryRepository) {
                     (book.title.contains(query, true) || book.author.contains(query, true))
             }
         }
-        val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         var dialog by rememberSaveable { mutableStateOf<String?>(null) }
         var selectedId by rememberSaveable { mutableStateOf("") }
         var bookmarkTarget by remember { mutableStateOf<BookmarkTarget?>(null) }
@@ -207,6 +210,23 @@ fun Hearth(repo: LibraryRepository) {
             }
             dialog = name
         }
+        val focusManager = LocalFocusManager.current
+        fun changeLibrarySort(sort: String) {
+            if (sort == librarySort) return
+            librarySort = sort
+            browseList.requestScrollToItem(0)
+            browseGrid.requestScrollToItem(0)
+            if (searching) {
+                listState.requestScrollToItem(0)
+                gridState.requestScrollToItem(0)
+            }
+        }
+        fun closeSearch() {
+            focusManager.clearFocus()
+            searching = false
+            librarySearch.edit { replace(0, length, "") }
+        }
+        BackHandler(screen == "Library" && searching) { closeSearch() }
         BackHandler(screen != "Library") { back() }
         val page = BookPage(screen, if (screen in listOf("Player", "Bookmarks", "Characters", "History", "Chapters")) selectedId else null)
         var miniPlayerHeight by remember { mutableIntStateOf(0) }
@@ -233,17 +253,15 @@ fun Hearth(repo: LibraryRepository) {
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbar) },
                 topBar = {
-                    if (pageScreen == "Library") Row(libraryHeader.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = if (landscape) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val logoBackground = if (dark) Color(0xFF2D4137) else Pine
-                        Image(painterResource(R.drawable.ic_hearth), null, Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(logoBackground))
-                        Text("hearth", Modifier.padding(start = 10.dp).then(if (landscape) Modifier else Modifier.weight(1f)), fontFamily = FontFamily.Serif, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                        if (landscape) {
-                            if (repo.root != null && library.books.isNotEmpty()) LibrarySearchControls(librarySearch, libraryFilter, { libraryFilter = it },
-                                Modifier.weight(1f).padding(horizontal = 16.dp))
-                            else Spacer(Modifier.weight(1f))
-                        }
-                        CastButton()
-                        IconButton(onClick = { navigate("Settings") }) { Icon(Icons.Rounded.Settings, "Settings") }
+                    if (pageScreen == "Library") {
+                        LibraryHeader(libraryHeader, dark, library.books.isNotEmpty(), librarySearch, searching,
+                            onSearch = { searching = true }, closeSearch = ::closeSearch,
+                            filter = libraryFilter, setFilter = { libraryFilter = it },
+                            sort = librarySort, setSort = ::changeLibrarySort, grid = libraryGrid,
+                            switchLayout = {
+                                libraryGrid = !libraryGrid
+                                repo.preferences.edit().putBoolean("libraryGrid", libraryGrid).apply()
+                            }, settings = { navigate("Settings") })
                     } else TopAppBar(title = {
                         Column {
                             Text(if (pageScreen == "Player") { if (pageActive) "Now listening" else "Book details" } else pageScreen, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -274,8 +292,7 @@ fun Hearth(repo: LibraryRepository) {
                     when (pageScreen) {
                         "Library" -> libraryViewState.SaveableStateProvider("Library") {
                             LibraryScreen(library, filteredBooks, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus,
-                                libraryGrid, { value -> libraryGrid = value; repo.preferences.edit().putBoolean("libraryGrid", value).apply() },
-                                listState, gridState, librarySearch, libraryFilter, { libraryFilter = it }, showSearchControls = !landscape, headerModifier = libraryHeader)
+                                libraryGrid, librarySort, listState, gridState, headerModifier = libraryHeader)
                         }
                         "Player" -> if (pageBook != null) PlayerScreen(pageBook, pagePlayback,
                             toggle = {
@@ -323,10 +340,8 @@ fun Hearth(repo: LibraryRepository) {
 }
 
 @Composable
-private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
-    listState: LazyListState, gridState: LazyGridState, search: TextFieldState, filter: String, setFilter: (String) -> Unit, showSearchControls: Boolean, headerModifier: Modifier) {
-    var sort by rememberSaveable { mutableStateOf("Recent") }
-    var sortMenu by remember { mutableStateOf(false) }
+private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, grid: Boolean, sort: String,
+    listState: LazyListState, gridState: LazyGridState, headerModifier: Modifier) {
     Column(Modifier.fillMaxSize()) {
         Column(headerModifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             if (library.error != null) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
@@ -346,18 +361,6 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
         } else if (!hasFolder || (library.books.isEmpty() && !library.scanning)) {
             EmptyState(if (hasFolder) "Your next chapter awaits" else "Make yourself at home", if (hasFolder) "Add audiobook folders here and they’ll appear automatically. MP3, M4B, FLAC, and more." else "Choose the folder where your audiobooks live. Your stories and listening progress stay on this device.", if (hasFolder) "Change folder" else "Choose audiobook folder", chooseFolder)
         } else {
-            Column(headerModifier.fillMaxWidth()) {
-                if (showSearchControls) LibrarySearchControls(search, filter, setFilter,
-                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp))
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        TextButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(sort) }
-                        DropdownMenu(sortMenu, { sortMenu = false }) { listOf("Recent", "Title").forEach { label -> DropdownMenuItem({ Text(label) }, { sort = label; sortMenu = false }) } }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { setGrid(!grid) }) { Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, if (grid) "List view" else "Grid view") }
-                }
-            }
             val books = remember(filteredBooks, progress, sort) {
                 when (sort) { "Recent" -> BookMath.byRecency(filteredBooks, progress); else -> filteredBooks.sortedWith { a, b -> BookMath.naturalOrder.compare(a.title, b.title) } }
             }
@@ -442,69 +445,49 @@ private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LibrarySearchControls(search: TextFieldState, filter: String, setFilter: (String) -> Unit, modifier: Modifier = Modifier) {
-    val focusManager = LocalFocusManager.current
-    val keyboardVisible = WindowInsets.isImeVisible
-    var keyboardWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(keyboardVisible) {
-        if (keyboardWasVisible && !keyboardVisible) focusManager.clearFocus()
-        keyboardWasVisible = keyboardVisible
-    }
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
-    val statusStyle = MaterialTheme.typography.labelMedium
-    val searchStyle = MaterialTheme.typography.bodyMedium
-    val labelWidth = with(density) {
-        LibraryStatuses.sumOf { textMeasurer.measure(it, statusStyle, maxLines = 1).size.width }.toDp()
-    }
-    val searchLabelWidth = with(density) { textMeasurer.measure("Search", searchStyle, maxLines = 1).size.width.toDp() }
-    val controlHeight = 32.dp * density.fontScale.coerceAtLeast(1f)
-    val regularPadding = 12.dp
-    val compactPadding = 6.dp
-    val spacing = 16.dp
-    val dividerWidth = 1.dp * (LibraryStatuses.size - 1)
-    val regularWidth = labelWidth + dividerWidth + regularPadding * (2 * LibraryStatuses.size)
-    val compactWidth = labelWidth + dividerWidth + compactPadding * (2 * LibraryStatuses.size)
-
-    BoxWithConstraints(modifier) {
-        val availableWidth = maxWidth
-        val minimumSearchWidth = searchLabelWidth + 58.dp
-        val inlineFilterWidth = availableWidth - spacing - minimumSearchWidth
-        val inlinePadding = when {
-            regularWidth <= inlineFilterWidth -> regularPadding
-            compactWidth <= inlineFilterWidth -> compactPadding
-            else -> null
-        }
-        if (inlinePadding != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                LibraryStatusFilter(filter, setFilter, controlHeight, inlinePadding)
-                LibrarySearchField(search, Modifier.weight(1f).height(controlHeight))
-            }
+private fun LibraryHeader(modifier: Modifier, dark: Boolean, hasBooks: Boolean, search: TextFieldState, searching: Boolean,
+    onSearch: () -> Unit, closeSearch: () -> Unit, filter: String, setFilter: (String) -> Unit, sort: String,
+    setSort: (String) -> Unit, grid: Boolean, switchLayout: () -> Unit, settings: () -> Unit) {
+    var focusOnOpen by remember { mutableStateOf(false) }
+    Row(modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .heightIn(min = 60.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (searching) {
+            IconButton(onClick = closeSearch) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close search") }
+            LibrarySearchField(search, filter, focusOnOpen, { focusOnOpen = false }, closeSearch, Modifier.weight(1f))
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val padding = if (regularWidth <= availableWidth) regularPadding else compactPadding
-                LibraryStatusFilter(filter, setFilter, controlHeight, padding, wrap = compactWidth > availableWidth)
-                LibrarySearchField(search, Modifier.fillMaxWidth().height(controlHeight))
+            Image(painterResource(R.drawable.ic_hearth), null, Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (dark) Color(0xFF2D4137) else Pine))
+            Box(Modifier.weight(1f).padding(start = 8.dp)) {
+                LibraryFilterMenu(filter, setFilter, hasBooks)
+            }
+            if (hasBooks) IconButton(onClick = { focusOnOpen = true; onSearch() }) {
+                Icon(Icons.Rounded.Search, "Search library")
             }
         }
+        CastButton()
+        LibraryOptionsMenu(hasBooks, sort, setSort, grid, switchLayout, settings)
     }
 }
 
 @Composable
-private fun LibraryStatusFilter(filter: String, setFilter: (String) -> Unit, height: Dp,
-    labelPadding: Dp, wrap: Boolean = false) {
-    Surface(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        if (wrap) {
-            FlowRow(Modifier.selectableGroup()) {
-                LibraryStatuses.forEach { label -> LibraryStatus(label, filter == label, { setFilter(label) }, Modifier.height(height), labelPadding) }
-            }
-        } else {
-            Row(Modifier.height(height).selectableGroup()) {
-                LibraryStatuses.forEachIndexed { index, label ->
-                    if (index > 0) VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    LibraryStatus(label, filter == label, { setFilter(label) }, Modifier.fillMaxHeight(), labelPadding)
+private fun LibraryFilterMenu(filter: String, setFilter: (String) -> Unit, enabled: Boolean) {
+    var expanded by remember { mutableStateOf(false) }
+    val title = if (filter == "All") "All books" else filter
+    Box {
+        Row(Modifier.clip(MaterialTheme.shapes.small).clickable(enabled = enabled, role = Role.Button,
+            onClickLabel = "Filter library") { expanded = true }.heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
+                fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (enabled) Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(22.dp))
+        }
+        DropdownMenu(expanded, { expanded = false }, modifier = Modifier.widthIn(min = 168.dp).selectableGroup(),
+            shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+            LibraryStatuses.forEach { option ->
+                LibraryMenuChoice(if (option == "All") "All books" else option, filter == option) {
+                    expanded = false
+                    setFilter(option)
                 }
             }
         }
@@ -512,28 +495,68 @@ private fun LibraryStatusFilter(filter: String, setFilter: (String) -> Unit, hei
 }
 
 @Composable
-private fun LibraryStatus(label: String, selected: Boolean, select: () -> Unit, modifier: Modifier, labelPadding: Dp) {
-    Box(modifier.background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-        .selectable(selected = selected, onClick = select, role = Role.RadioButton)
-        .padding(horizontal = labelPadding), contentAlignment = Alignment.Center) {
-        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+private fun LibraryMenuChoice(label: String, checked: Boolean, choose: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, onClick = choose,
+        modifier = Modifier.semantics { role = Role.RadioButton; selected = checked },
+        trailingIcon = { if (checked) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary) })
 }
 
 @Composable
-private fun LibrarySearchField(search: TextFieldState, modifier: Modifier) {
-    OutlinedTextField(state = search, modifier = modifier.semantics { contentDescription = "Search books" },
-        textStyle = MaterialTheme.typography.bodyMedium,
+private fun LibraryOptionsMenu(hasBooks: Boolean, sort: String, setSort: (String) -> Unit, grid: Boolean,
+    switchLayout: () -> Unit, settings: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) { Icon(Icons.Rounded.MoreVert, "Library options") }
+        DropdownMenu(expanded, { expanded = false }, shape = MaterialTheme.shapes.medium,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+            if (hasBooks) {
+                Text("Sort by", Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() },
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.selectableGroup()) {
+                    listOf("Recent", "Title").forEach { option ->
+                        LibraryMenuChoice(option, option == sort) { expanded = false; setSort(option) }
+                    }
+                }
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text(if (grid) "Switch to list view" else "Switch to card view") },
+                    onClick = { expanded = false; switchLayout() },
+                    leadingIcon = { Icon(if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, null) })
+            }
+            DropdownMenuItem(text = { Text("Settings") }, onClick = { expanded = false; settings() },
+                leadingIcon = { Icon(Icons.Rounded.Settings, null) })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LibrarySearchField(search: TextFieldState, filter: String, focusOnOpen: Boolean, focused: () -> Unit, closeSearch: () -> Unit, modifier: Modifier) {
+    val requester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var fieldFocused by remember { mutableStateOf(false) }
+    val keyboardVisible = WindowInsets.isImeVisible
+    var keyboardWasVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(focusOnOpen) {
+        if (focusOnOpen) {
+            requester.requestFocus()
+            focused()
+        }
+    }
+    LaunchedEffect(keyboardVisible) {
+        if (keyboardWasVisible && !keyboardVisible && fieldFocused) {
+            if (search.text.isEmpty()) closeSearch() else focusManager.clearFocus()
+        }
+        keyboardWasVisible = keyboardVisible
+    }
+    val hint = if (filter == "All") "Search books" else "Search ${filter.lowercase()} books"
+    OutlinedTextField(state = search, modifier = modifier.focusRequester(requester).onFocusChanged { fieldFocused = it.isFocused }.semantics { contentDescription = hint },
+        textStyle = MaterialTheme.typography.bodyMedium, lineLimits = TextFieldLineLimits.SingleLine,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onKeyboardAction = { focusManager.clearFocus() },
+        placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) },
         colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
-        placeholder = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(Icons.Rounded.Search, null, Modifier.size(18.dp))
-            Text("Search", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        } },
         trailingIcon = if (search.text.isNotEmpty()) { {
-            IconButton(onClick = { search.edit { replace(0, length, "") } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Close, "Clear search", Modifier.size(18.dp)) }
-        } } else null,
-        lineLimits = TextFieldLineLimits.SingleLine, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), shape = RoundedCornerShape(12.dp))
+            IconButton(onClick = { search.edit { replace(0, length, "") } }) { Icon(Icons.Rounded.Close, "Clear search") }
+        } } else null, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), shape = MaterialTheme.shapes.medium)
 }
 
 private fun bookProgressFraction(book: Book, state: BookProgress): Float =

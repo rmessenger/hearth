@@ -29,7 +29,7 @@ data class BookProgress(
     val history: List<Mark> = emptyList(), val characters: List<CharacterNote> = emptyList(),
     val lastPlayed: Long = 0, val listenedMs: Long = 0,
 )
-data class LibraryState(val books: List<Book> = emptyList(), val scanning: Boolean = false, val error: String? = null, val scannedAt: Long = 0)
+data class LibraryState(val books: List<Book> = emptyList(), val scanning: Boolean = false, val error: String? = null, val scannedAt: Long = 0, val fetchingCovers: Set<String> = emptySet())
 data class PlaybackState(val bookId: String = "", val trackIndex: Int = 0, val positionMs: Long = 0, val playing: Boolean = false, val speed: Float = 1f, val sleepRemainingMs: Long = 0, val endOfTrack: Boolean = false, val error: String? = null, val castDevice: String? = null)
 
 internal fun PlaybackState.withCastLoadingFallback(previous: PlaybackState, hasMediaItem: Boolean): PlaybackState {

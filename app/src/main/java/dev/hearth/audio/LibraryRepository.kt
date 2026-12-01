@@ -9,12 +9,17 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.AtomicFile
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -29,6 +34,13 @@ class LibraryRepository(private val context: Context) {
     val state = mutableLibrary.asStateFlow()
     private val mutableProgress = MutableStateFlow(readProgress())
     val progress = mutableProgress.asStateFlow()
+    private val openLibrary = OpenLibraryCovers()
+    private val downloadedCovers = File(context.filesDir, "downloaded-covers")
+    private data class CoverRequest(val root: Uri, val bookId: String, val retry: Boolean)
+    private val coverQueue = LinkedHashMap<String, CoverRequest>()
+    private var coverJob: Job? = null
+    private val mutableCoverFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val coverFailures = mutableCoverFailures.asSharedFlow()
     private var refreshJob: Job? = null
     private var debounceJob: Job? = null
     private var observing = false
@@ -41,6 +53,10 @@ class LibraryRepository(private val context: Context) {
     }
     fun setRoot(uri: Uri) {
         stopWatching()
+        if (root != uri) {
+            coverQueue.clear()
+            mutableLibrary.value = mutableLibrary.value.copy(fetchingCovers = emptySet())
+        }
         preferences.edit().putString("root", uri.toString()).apply()
         startWatching()
     }
@@ -97,14 +113,24 @@ class LibraryRepository(private val context: Context) {
                     preferences.edit().putBoolean("positionChecked:$id", true).apply()
                 }
             }
+            val latest = mutableLibrary.value
             val previousById = previous.associateBy { it.id }
+            val latestById = latest.books.associateBy { it.id }
             val discoveredAt = System.currentTimeMillis()
-            val books = result.books.map { it.copy(addedAt = previousById[it.id]?.addedAt ?: discoveredAt) }
-            if (books != previous || cachedVersion != METADATA_VERSION) {
+            val books = result.books.map { book ->
+                val old = latestById[book.id]
+                val discovered = book.copy(addedAt = old?.addedAt ?: discoveredAt)
+                if (discovered.cover == null && old?.cover != previousById[book.id]?.cover &&
+                    old?.cover == downloadedCoverFile(book.id).toURI().toString()) {
+                    discovered.copy(cover = old.cover, coverAspectRatio = old.coverAspectRatio)
+                } else discovered
+            }
+            if (books != latest.books || cachedVersion != METADATA_VERSION) {
                 preferences.edit().putString("catalog", encodeBooks(books).toString())
                     .putInt("metadataVersion", METADATA_VERSION).apply()
             }
-            mutableLibrary.value = LibraryState(books, scannedAt = System.currentTimeMillis())
+            mutableLibrary.value = latest.copy(books = books, scanning = false, error = null, scannedAt = System.currentTimeMillis())
+            queueCovers(rootUri, books.filter { !preferences.getBoolean("coverAttempted:${it.id}", false) })
         } catch (error: SecurityException) {
             mutableLibrary.value = mutableLibrary.value.copy(scanning = false, error = "Folder access expired. Choose your audiobook folder again in Settings.")
         } catch (error: IOException) {
@@ -114,6 +140,80 @@ class LibraryRepository(private val context: Context) {
             scanLock.unlock()
         }
     }
+    fun retryCover(book: Book) {
+        val rootUri = root ?: return
+        val current = state.value.books.firstOrNull { it.id == book.id } ?: return
+        if (current.id !in state.value.fetchingCovers) queueCovers(rootUri, listOf(current), retry = true)
+    }
+
+    private fun queueCovers(rootUri: Uri, books: List<Book>, retry: Boolean = false) {
+        for (book in books) {
+            if (book.cover == null) coverQueue.putIfAbsent(book.id, CoverRequest(rootUri, book.id, retry))
+        }
+        if (coverQueue.isEmpty()) return
+        mutableLibrary.value = state.value.copy(fetchingCovers = coverQueue.keys.toSet())
+        if (coverJob?.isActive == true) return
+        coverJob = scope.launch {
+            var reportedAutomaticFailure = false
+            while (true) {
+                val request = coverQueue.values.firstOrNull() ?: break
+                val book = bookFor(request)
+                if (book != null) {
+                    val artwork = withContext(Dispatchers.IO) { downloadCover(book) }
+                    if (bookFor(request) != null) {
+                        val edit = preferences.edit().putBoolean("coverAttempted:${book.id}", true)
+                        if (artwork != null) {
+                            val booksWithCover = state.value.books.map {
+                                if (it.id == book.id) it.copy(
+                                    cover = downloadedCoverFile(book.id).toURI().toString(),
+                                    coverAspectRatio = artwork
+                                ) else it
+                            }
+                            edit.putString("catalog", encodeBooks(booksWithCover).toString())
+                            mutableLibrary.value = state.value.copy(books = booksWithCover)
+                        } else if (request.retry || !reportedAutomaticFailure) {
+                            mutableCoverFailures.tryEmit(Unit)
+                            if (!request.retry) reportedAutomaticFailure = true
+                        }
+                        edit.apply()
+                    }
+                }
+                if (coverQueue[request.bookId] === request) coverQueue.remove(request.bookId)
+                mutableLibrary.value = state.value.copy(fetchingCovers = coverQueue.keys.toSet())
+            }
+        }
+    }
+
+    private fun bookFor(request: CoverRequest): Book? {
+        if (request.root != root || coverQueue[request.bookId] !== request) return null
+        return state.value.books.firstOrNull { it.id == request.bookId && it.cover == null }
+    }
+
+    private fun downloadedCoverFile(id: String): File =
+        File(downloadedCovers, "${UUID.nameUUIDFromBytes(id.toByteArray())}.jpg")
+
+    private suspend fun downloadCover(book: Book): Float? {
+        return try {
+            val art = openLibrary.find(book.title, book.author) ?: return null
+            val target = AtomicFile(downloadedCoverFile(book.id))
+            val stream = target.startWrite()
+            try {
+                stream.write(art.bytes)
+                target.finishWrite(stream)
+            } catch (error: IOException) {
+                target.failWrite(stream)
+                throw error
+            }
+            art.ratio
+        } catch (error: IOException) {
+            Log.w("Hearth", "Could not download an Open Library cover", error)
+            null
+        } catch (error: JSONException) {
+            Log.w("Hearth", "Invalid Open Library response", error)
+            null
+        }
+    }
+
     private data class Entry(val uri: Uri, val name: String?, val type: String?, val size: Long, val modified: Long) {
         val isDirectory: Boolean get() = type == DocumentsContract.Document.MIME_TYPE_DIR
         fun length(): Long = size
@@ -144,8 +244,13 @@ class LibraryRepository(private val context: Context) {
                 val coverFile = files.firstOrNull { it.name.orEmpty().lowercase() in setOf("cover.jpg", "cover.png", "folder.jpg", "folder.png") }
                     ?: files.firstOrNull { it.type?.startsWith("image/") == true }
                 var author = oldBook?.author.orEmpty()
-                var cover = coverFile?.uri?.toString() ?: oldBook?.cover
-                if (oldBook == null || tracks != oldBook.tracks) {
+                val coverFileUri = coverFile?.uri?.toString()
+                val oldCover = oldBook?.cover
+                val embedded = oldCover?.takeIf {
+                    it.startsWith(File(context.filesDir, "covers").toURI().toString())
+                }
+                var cover = coverFileUri ?: embedded.takeIf { tracks == oldBook?.tracks }
+                if (oldBook == null || tracks != oldBook.tracks || (coverFile == null && oldCover?.startsWith("content:") == true)) {
                     try {
                         MediaMetadataRetriever().use { reader ->
                             reader.setDataSource(context, Uri.parse(tracks.first().uri))
@@ -159,7 +264,11 @@ class LibraryRepository(private val context: Context) {
                         }
                     } catch (_: IllegalArgumentException) { /* Unsupported metadata; the audio can still be playable. */ }
                 }
-                val coverRatio = if (cover == oldBook?.cover && oldBook != null && oldBook.coverAspectRatio > 0) oldBook.coverAspectRatio
+                if (cover == null) {
+                    val cached = downloadedCoverFile(id)
+                    if (cached.isFile) cover = cached.toURI().toString()
+                }
+                val coverRatio = if (oldBook != null && tracks == oldBook.tracks && cover == oldBook.cover && oldBook.coverAspectRatio > 0) oldBook.coverAspectRatio
                     else readCoverRatio(cover)
                 books += Book(id, folder.name ?: "Untitled audiobook", author, tracks, cover, coverAspectRatio = coverRatio)
                 if (id !in checked) {

@@ -5,6 +5,7 @@ package dev.hearth.audio
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.luminance
@@ -71,7 +72,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -88,6 +92,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                repo.coverFailures.collect {
+                    Toast.makeText(this@MainActivity, "Couldn't fetch cover art", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         setContent { Hearth(repo) }
     }
     override fun onStart() { super.onStart(); repo.startWatching() }
@@ -272,13 +283,16 @@ fun Hearth(repo: LibraryRepository) {
                         IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                     }, actions = {
                         if (pageScreen == "Player" && pageActive) CastButton()
-                        if (pageScreen == "Player" && pageBook != null) BookStatusMenu(pageBook, pageProgress.status, ::setBookStatus)
+                        if (pageScreen == "Player" && pageBook != null) BookStatusMenu(
+                            pageBook, pageProgress.status, ::setBookStatus, repo::retryCover,
+                            fetchingCover = pageBook.id in library.fetchingCovers
+                        )
                     })
                 },
                 bottomBar = {
                     if ((pageScreen != "Player" || !pageActive) && currentBook != null) Surface(modifier = barOverlay.onSizeChanged { miniPlayerHeight = it.height }, color = Pine, contentColor = Cream, tonalElevation = 6.dp) {
                         Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).navigationBarsPadding().clickable { openPlayer(currentBook) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Cover(currentBook, Modifier.size(48.dp), source = CoverSource.MiniPlayer)
+                            Cover(currentBook, Modifier.size(48.dp), source = CoverSource.MiniPlayer, fetching = currentBook.id in library.fetchingCovers)
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(currentBook.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                                 Text("${BookMath.time(playback.positionMs)} · ${playback.speed}×", fontSize = 12.sp, color = Gold)
@@ -291,7 +305,7 @@ fun Hearth(repo: LibraryRepository) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     when (pageScreen) {
                         "Library" -> libraryViewState.SaveableStateProvider("Library") {
-                            LibraryScreen(library, filteredBooks, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus,
+                            LibraryScreen(library, filteredBooks, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus, repo::retryCover,
                                 libraryGrid, librarySort, listState, gridState, headerModifier = libraryHeader)
                         }
                         "Player" -> if (pageBook != null) PlayerScreen(pageBook, pagePlayback,
@@ -305,7 +319,7 @@ fun Hearth(repo: LibraryRepository) {
                             },
                             seek = { seekViewedBook(it) },
                             action = { name -> when (name) { "Speed", "Sleep timer", "Add bookmark", "Sound" -> showDialog(name); else -> navigate(name) } },
-                            browsing = !pageActive)
+                            browsing = !pageActive, fetchingCover = pageBook.id in library.fetchingCovers)
                             else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { navigate("Library") })
                         "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { navigate("Listening statistics") })
                         "Listening statistics" -> StatisticsScreen(library.books, progress)
@@ -340,7 +354,7 @@ fun Hearth(repo: LibraryRepository) {
 }
 
 @Composable
-private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, grid: Boolean, sort: String,
+private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, retryCover: (Book) -> Unit, grid: Boolean, sort: String,
     listState: LazyListState, gridState: LazyGridState, headerModifier: Modifier) {
     Column(Modifier.fillMaxSize()) {
         Column(headerModifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -371,8 +385,9 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
                     Column(Modifier.clickable { open(book) }) {
                         Box(contentAlignment = Alignment.TopEnd) {
                             Cover(book, Modifier.fillMaxWidth().aspectRatio(book.coverRatio),
-                                progress = if (state.status == "Started") bookProgressFraction(book, state) else null)
-                            BookStatusMenu(book, state.status, setBookStatus, onCover = true)
+                                progress = if (state.status == "Started") bookProgressFraction(book, state) else null,
+                                fetching = book.id in library.fetchingCovers)
+                            BookStatusMenu(book, state.status, setBookStatus, retryCover, book.id in library.fetchingCovers, onCover = true)
                         }
                         Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                         Text(state.status, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelSmall,
@@ -383,7 +398,7 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
                 items(books, key = { it.id }) { book ->
                     val state = progress[book.id] ?: BookProgress()
                     Row(Modifier.fillMaxWidth().clickable { open(book) }, verticalAlignment = Alignment.CenterVertically) {
-                        Cover(book, Modifier.width(100.dp).aspectRatio(book.coverRatio))
+                        Cover(book, Modifier.width(100.dp).aspectRatio(book.coverRatio), fetching = book.id in library.fetchingCovers)
                         Column(Modifier.weight(1f).padding(start = 14.dp)) {
                             Text(state.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp)
                             Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
@@ -391,7 +406,7 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
                             Text("${BookMath.remaining(book.durationMs - BookMath.absolute(book, state.trackUri, state.positionMs), state.speed)} left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             BookProgressBar(book, state, Modifier.padding(top = 8.dp))
                         }
-                        BookStatusMenu(book, state.status, setBookStatus)
+                        BookStatusMenu(book, state.status, setBookStatus, retryCover, book.id in library.fetchingCovers)
                     }
                 }
             }
@@ -413,7 +428,7 @@ private val BookStatuses = listOf("New", "Started", "Finished")
 private val LibraryStatuses = listOf("All") + BookStatuses
 
 @Composable
-private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String) -> Unit, onCover: Boolean = false) {
+private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String) -> Unit, retryCover: (Book) -> Unit, fetchingCover: Boolean, onCover: Boolean = false) {
     var expanded by remember(book.id) { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
@@ -438,6 +453,13 @@ private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String)
                     trailingIcon = if (isCurrent) { {
                         Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
                     } } else null)
+            }
+            if (book.cover == null && !fetchingCover) {
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("Retry cover art") }, onClick = {
+                    expanded = false
+                    retryCover(book)
+                }, leadingIcon = { Icon(Icons.Rounded.Refresh, null) })
             }
         }
     }
@@ -571,7 +593,7 @@ private fun BookProgressBar(book: Book, state: BookProgress, modifier: Modifier 
 private val coverPlaceholderKeys = android.util.LruCache<String, MemoryCache.Key>(128)
 
 @Composable
-private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, source: CoverSource = CoverSource.Library, progress: Float? = null) {
+private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, source: CoverSource = CoverSource.Library, progress: Float? = null, fetching: Boolean = false) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val width = minOf(maxWidth, maxHeight * book.coverRatio)
         Box(coverTransition(book.id, source).size(width, width / book.coverRatio).clip(RoundedCornerShape(16.dp))
@@ -585,6 +607,11 @@ private fun Cover(book: Book, modifier: Modifier, showTitle: Boolean = true, sou
                 }
                 AsyncImage(request, "Cover of ${book.title}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
                     onSuccess = { loaded -> loaded.result.memoryCacheKey?.let { coverPlaceholderKeys.put(book.cover, it) } })
+            } else if (fetching) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp).semantics { contentDescription = "Finding cover art" },
+                    color = Gold, strokeWidth = 2.dp
+                )
             } else Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = Gold, modifier = Modifier.size(32.dp))
                 if (showTitle) Text(book.title.take(50), Modifier.padding(top = 8.dp), color = Cream, fontFamily = FontFamily.Serif, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -610,7 +637,7 @@ private fun EmptyState(title: String, description: String, button: String, actio
 }
 
 @Composable
-internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, skip: (Long) -> Unit, seek: (Long) -> Unit, action: (String) -> Unit, browsing: Boolean = false) {
+internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, skip: (Long) -> Unit, seek: (Long) -> Unit, action: (String) -> Unit, browsing: Boolean = false, fetchingCover: Boolean = false) {
     val track = book.tracks.getOrNull(state.trackIndex) ?: return
     val absolute = BookMath.absolute(book, track.uri, state.positionMs)
     val chapterIndex = BookMath.chapterIndex(book, state.trackIndex, state.positionMs)
@@ -660,11 +687,11 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
             }
         }
         if (landscape) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            PlayerBookHeader(book, if (browsing) CoverSource.Library else CoverSource.MiniPlayer, Modifier.weight(0.36f).fillMaxHeight())
+            PlayerBookHeader(book, if (browsing) CoverSource.Library else CoverSource.MiniPlayer, Modifier.weight(0.36f).fillMaxHeight(), fetchingCover)
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(0.64f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { controls() }
         } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            PlayerBookHeader(book, if (browsing) CoverSource.Library else CoverSource.MiniPlayer, Modifier.weight(1f).fillMaxWidth())
+            PlayerBookHeader(book, if (browsing) CoverSource.Library else CoverSource.MiniPlayer, Modifier.weight(1f).fillMaxWidth(), fetchingCover)
             controls()
         }
     }
@@ -674,14 +701,14 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
 }
 
 @Composable
-private fun PlayerBookHeader(book: Book, source: CoverSource, modifier: Modifier) {
+private fun PlayerBookHeader(book: Book, source: CoverSource, modifier: Modifier, fetchingCover: Boolean) {
     BoxWithConstraints(modifier) {
         val short = maxHeight < 120.dp * LocalDensity.current.fontScale
         val singleLine = maxHeight < 80.dp * LocalDensity.current.fontScale
         Column(Modifier.fillMaxSize().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
                 val size = minOf(maxHeight, maxWidth, 280.dp)
-                if (size >= 64.dp) Cover(book, Modifier.width(minOf(maxWidth, 280.dp)).height(maxHeight), showTitle = size >= 160.dp, source = source)
+                if (size >= 64.dp) Cover(book, Modifier.width(minOf(maxWidth, 280.dp)).height(maxHeight), showTitle = size >= 160.dp, source = source, fetching = fetchingCover)
             }
             Text(book.title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                 maxLines = if (singleLine) 1 else 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)

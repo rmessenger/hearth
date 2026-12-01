@@ -333,7 +333,7 @@ fun Hearth(repo: LibraryRepository) {
         if (dialog != null) {
             val book = selectedBook
             when (dialog) {
-                "Speed" -> SpeedDialog(viewedPlayback.speed, { speed ->
+                "Speed" -> PlaybackSpeedSheet(viewedPlayback.speed, { speed ->
                     if (viewingActiveBook) controller?.setPlaybackSpeed(speed)
                     else book?.let { repo.updateProgress(it.id) { value -> value.copy(speed = speed) } }
                 }, { dialog = null }, if (viewingActiveBook && playback.castDevice != null) 2f else 3f)

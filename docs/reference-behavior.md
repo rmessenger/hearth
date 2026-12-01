@@ -11,7 +11,7 @@ The free installation automatically offered “Basic + Full (30 days left)”. N
 | Speed | Slider, plus/minus, presets 1/1.25/1.5/1.75/2; skip silence; time-left changes with speed | 0.5–3× in 0.05 steps, per-book persistence, natural pitch, speed-adjusted remaining time, silence skipping |
 | Bookmarks | Title, description, current file/time, seek controls | Named saved positions, navigation, and removal |
 | Characters | Character-list entry point; full settings describes name reminders | Per-book names and notes |
-| Sleep | Inactivity duration, shake reset, schedule, motion sensitivity, fadeout/reset notification settings | Fixed countdown or end-of-file stop, 15-second fadeout, optional shake reset/resume; fixed sensitivity |
+| Sleep | Inactivity duration, shake reset, schedule, motion sensitivity, fadeout/reset notification settings | Extendable countdown or end-of-chapter stop, 15-second fadeout, optional shake reset/resume; fixed sensitivity |
 | Rewind | Pause-dependent rewind, up to 30 seconds in the selected reference setting | Configurable 0/5/10/15 seconds when resuming after a pause |
 | Sound | Volume boost and equalizer are full-version tools | Flat/clear-voice/warm-bass presets and 0–9 dB boost |
 | History | History is available through the More menu | Last 100 open/seek positions per book |

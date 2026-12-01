@@ -111,10 +111,6 @@ fun StatisticsScreen(books: List<Book>, progress: Map<String, BookProgress>) {
 }
 
 @Composable
-fun ChoiceDialog(title: String, options: List<String>, select: (String) -> Unit, dismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = { Column(Modifier.verticalScroll(rememberScrollState())) { options.forEach { option -> TextButton(onClick = { select(option) }, modifier = Modifier.fillMaxWidth()) { Text(option) } } } }, confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
-}
-@Composable
 fun TextEntryDialog(title: String, label: String, save: (String) -> Unit, dismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = { OutlinedTextField(text, { text = it }, label = { Text(label) }) }, confirmButton = { TextButton(onClick = { save(text) }) { Text("Save") } }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })

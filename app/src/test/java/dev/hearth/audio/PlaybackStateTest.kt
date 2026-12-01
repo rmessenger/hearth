@@ -6,6 +6,17 @@ import org.junit.Test
 class PlaybackStateTest {
     private val listening = PlaybackState(bookId = "book", trackIndex = 4, positionMs = 123_000, playing = true, speed = 1.5f)
 
+    @Test fun extendingACountdownKeepsElapsedTimeAndTheOriginalDuration() {
+        val timer = SleepTimer.Countdown.start(10, 23_000)
+        val sixMinutesLater = 23_000L + 6 * 60_000
+        assertEquals("4:00", countdownLabel(timer.remainingMs(sixMinutesLater)))
+        val extended = timer.extend(5)
+        assertEquals(10L, extended.minutes)
+        assertEquals(15L, extended.totalMinutes)
+        assertEquals("9:00", countdownLabel(extended.remainingMs(sixMinutesLater)))
+        assertEquals(0L, extended.remainingMs(sixMinutesLater + 10 * 60_000))
+    }
+
     @Test fun emptyCastQueueKeepsTheBookAndChapterUntilReceiverIsReady() {
         val loading = PlaybackState(castDevice = "Speaker", sleepRemainingMs = 30_000)
         val first = loading.withCastLoadingFallback(listening, hasMediaItem = false)

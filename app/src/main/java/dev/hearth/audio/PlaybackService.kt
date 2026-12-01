@@ -41,10 +41,8 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
     private lateinit var session: MediaLibrarySession
     private lateinit var repo: LibraryRepository
     private val handler = Handler(Looper.getMainLooper())
-    private var sleepDeadline = 0L
-    private var sleepDuration = 0L
-    private var sleepExpired = 0L
-    private var endOfTrack = false
+    private var sleepTimer: SleepTimer = SleepTimer.Off
+    private val chapterCheck = Runnable { scheduleChapterStop() }
     private var lastShake = 0L
     private var pausedAt = 0L
     private var lastTick = 0L
@@ -62,12 +60,9 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
                 listenedDeltaMs += elapsed
             }
             lastTick = now
-            if (sleepDeadline > 0 && now >= sleepDeadline) {
-                val wasPlaying = player.isPlaying
-                player.pause(); sleepDeadline = 0; sleepExpired = if (wasPlaying) now else 0
-            }
-            val volume = if (sleepDeadline > 0 && player.isPlaying) ((sleepDeadline - now).toFloat() / 15_000).coerceIn(0f, 1f) else 1f
-            if (volume != lastVolume) { player.volume = volume; lastVolume = volume }
+            val countdown = sleepTimer as? SleepTimer.Countdown
+            if (countdown != null && countdown.remainingMs(now) == 0L) finishSleepTimer()
+            applyTimerVolume(now)
             if (casting) {
                 if (!castMedia.networkAvailable()) disconnectCast("Wi-Fi changed or disconnected. Reconnect to the same Wi-Fi as your Cast device and try again.")
                 val status = CastContext.getSharedInstance(this@PlaybackService).sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
@@ -120,20 +115,31 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
         player = checkNotNull(castPlayer)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && sleepTimer is SleepTimer.Ended) sleepTimer = SleepTimer.Off
                 save(); publish(); HearthWidget.updateAll(this@PlaybackService)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 pausedAt = if (playWhenReady) 0 else SystemClock.elapsedRealtime()
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && endOfTrack) {
-                    player.pause(); endOfTrack = false
+                val target = sleepTimer as? SleepTimer.Chapter
+                if (target != null && mediaItem != null) {
+                    when {
+                        target.bookId != mediaItem.mediaMetadata.extras?.getString("bookId") -> sleepTimer = SleepTimer.Off
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> finishSleepTimer()
+                    }
                 }
                 currentBookId = mediaItem?.mediaMetadata?.extras?.getString("bookId").orEmpty()
                 save(); publish()
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) pausedAt = 0
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    pausedAt = 0
+                    val target = sleepTimer as? SleepTimer.Chapter
+                    if (target != null && target.bookId == newPosition.mediaItem?.mediaMetadata?.extras?.getString("bookId")) {
+                        sleepTimer = currentChapterTimer()
+                    }
+                }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK && currentBookId.isNotEmpty()) {
                     repo.history(currentBookId, oldPosition.mediaItem?.localConfiguration?.uri?.toString().orEmpty(), oldPosition.positionMs, "Before seeking")
                 }
@@ -142,7 +148,11 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED && currentBookId.isNotEmpty()) {
                     save(); repo.updateProgress(currentBookId) { it.copy(status = "Finished") }
-                    endOfTrack = false; sleepDeadline = 0
+                    when (sleepTimer) {
+                        is SleepTimer.Chapter -> finishSleepTimer()
+                        is SleepTimer.Countdown -> sleepTimer = SleepTimer.Off
+                        else -> Unit
+                    }
                 }
                 publish()
             }
@@ -151,6 +161,10 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
                     repo.updateProgress(bookId) { it.copy(speed = playbackParameters.speed) }
                 }
                 publish()
+            }
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_TIMELINE_CHANGED)) scheduleChapterStop()
             }
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "This audio could not be played. Check that the file is complete and the folder is accessible. (${error.errorCodeName})"
@@ -175,7 +189,8 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
                 val rewind = repo.preferences.getInt("rewind", 5)
                 val shouldRewind = pausedAt > 0 && SystemClock.elapsedRealtime() - pausedAt > 3000 && rewind > 0
                 pausedAt = 0
-                if (shouldRewind) skip(-rewind * 1000L)
+                val ended = sleepTimer as? SleepTimer.Ended
+                if (shouldRewind && ended?.minutes != 0L) skip(-rewind * 1000L)
                 if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
                 if (player.playbackState == Player.STATE_IDLE) player.prepare()
                 super.play()
@@ -204,9 +219,19 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
                     openBook(book, args.getBoolean("play", false))
                 }
                 SLEEP -> {
-                    sleepDuration = args.getLong("minutes") * 60_000
-                    sleepDeadline = if (sleepDuration > 0) SystemClock.elapsedRealtime() + sleepDuration else 0
-                    sleepExpired = 0; endOfTrack = args.getBoolean("endOfTrack")
+                    val now = SystemClock.elapsedRealtime()
+                    val minutes = args.getLong("minutes")
+                    val extra = args.getLong("extendMinutes")
+                    val current = sleepTimer
+                    sleepTimer = when {
+                        extra > 0 -> if (current is SleepTimer.Countdown && current.remainingMs(now) > 0 && extra in listOf(5L, 10L))
+                            current.extend(extra) else current
+                        args.getBoolean("endOfChapter") || args.getBoolean("endOfTrack") -> currentChapterTimer()
+                        minutes in 1..60 -> SleepTimer.Countdown.start(minutes, now)
+                        else -> SleepTimer.Off
+                    }
+                    scheduleChapterStop()
+                    applyTimerVolume(now)
                 }
                 SKIP -> skip(args.getLong("delta"))
                 EFFECTS -> { localPlayer.skipSilenceEnabled = repo.preferences.getBoolean("skipSilence", false); applyEffects() }
@@ -282,6 +307,42 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
         val (index, position) = BookMath.locate(book, BookMath.absolute(book, uri, player.currentPosition) + delta)
         player.seekTo(index, position)
     }
+    private fun currentChapterTimer(): SleepTimer {
+        val bookId = player.currentMediaItem?.mediaMetadata?.extras?.getString("bookId") ?: return SleepTimer.Off
+        val book = repo.state.value.books.firstOrNull { it.id == bookId } ?: return SleepTimer.Off
+        val index = BookMath.chapterIndex(book, player.currentMediaItemIndex, player.currentPosition)
+        val chapter = book.chapters.getOrNull(index) ?: return SleepTimer.Off
+        return SleepTimer.Chapter(bookId, chapter, book.chapters.getOrNull(index + 1)?.trackIndex == chapter.trackIndex)
+    }
+
+    private fun scheduleChapterStop() {
+        handler.removeCallbacks(chapterCheck)
+        val target = sleepTimer as? SleepTimer.Chapter ?: return
+        // Track transitions and STATE_ENDED handle boundaries at the end of a file.
+        if (!target.endsWithinFile || !player.isPlaying || player.currentMediaItemIndex != target.chapter.trackIndex ||
+            player.currentMediaItem?.mediaMetadata?.extras?.getString("bookId") != target.bookId) return
+        val remaining = target.chapter.endMs - player.currentPosition
+        if (remaining <= 0) {
+            finishSleepTimer()
+            publish()
+        } else {
+            val delay = (remaining / player.playbackParameters.speed.toDouble()).toLong().coerceAtLeast(1)
+            handler.postDelayed(chapterCheck, delay)
+        }
+    }
+
+    private fun finishSleepTimer() {
+        val minutes = (sleepTimer as? SleepTimer.Countdown)?.totalMinutes ?: 0L
+        sleepTimer = SleepTimer.Ended(minutes, SystemClock.elapsedRealtime(), player.playWhenReady)
+        player.pause()
+    }
+
+    private fun applyTimerVolume(now: Long) {
+        val countdown = sleepTimer as? SleepTimer.Countdown
+        val volume = if (countdown != null && player.isPlaying) (countdown.remainingMs(now) / 15_000f).coerceIn(0f, 1f) else 1f
+        if (volume != lastVolume) { player.volume = volume; lastVolume = volume }
+    }
+
     private fun applyEffects() {
         val preset = repo.preferences.getInt("equalizer", 0)
         equalizer?.let { effect ->
@@ -298,7 +359,7 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
     }
     private fun publish() {
         val next = PlaybackState(currentBookId, player.currentMediaItemIndex.coerceAtLeast(0), player.currentPosition.coerceAtLeast(0), player.isPlaying, player.playbackParameters.speed,
-            if (sleepDeadline > 0) (sleepDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0) else 0, endOfTrack, playbackError,
+            (sleepTimer as? SleepTimer.Countdown)?.remainingMs(SystemClock.elapsedRealtime()) ?: 0, sleepTimer, playbackError,
             if (casting) CastContext.getSharedInstance(this).sessionManager.currentCastSession?.castDevice?.friendlyName ?: "Cast device" else null)
             .withCastLoadingFallback(mutableState.value, player.currentMediaItem?.mediaMetadata?.extras?.getString("bookId") != null)
         currentBookId = next.bookId
@@ -325,8 +386,16 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
         val now = SystemClock.elapsedRealtime()
         if (force > 2.5 && now - lastShake > 1500) {
             lastShake = now
-            if (sleepDeadline > 0) sleepDeadline = now + sleepDuration
-            else if (sleepExpired > 0 && now - sleepExpired < 30_000) { sleepDeadline = now + sleepDuration; sleepExpired = 0; player.play() }
+            when (val timer = sleepTimer) {
+                is SleepTimer.Countdown -> sleepTimer = SleepTimer.Countdown.start(timer.totalMinutes, now)
+                is SleepTimer.Ended -> if (timer.minutes > 0 && timer.pausedPlayback && now - timer.endedAtMs < 30_000) {
+                    sleepTimer = SleepTimer.Countdown.start(timer.minutes, now)
+                    player.play()
+                }
+                else -> Unit
+            }
+            applyTimerVolume(now)
+            publish()
         }
     }
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

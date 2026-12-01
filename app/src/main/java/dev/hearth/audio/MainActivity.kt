@@ -337,9 +337,18 @@ fun Hearth(repo: LibraryRepository) {
                     if (viewingActiveBook) controller?.setPlaybackSpeed(speed)
                     else book?.let { repo.updateProgress(it.id) { value -> value.copy(speed = speed) } }
                 }, { dialog = null }, if (viewingActiveBook && playback.castDevice != null) 2f else 3f)
-                "Sleep timer" -> ChoiceDialog("Sleep timer", listOf("Off", "5 minutes", "15 minutes", "30 minutes", "45 minutes", "60 minutes", "End of current file"), { value ->
-                    command(PlaybackService.SLEEP, Bundle().apply { putLong("minutes", value.substringBefore(' ').toLongOrNull() ?: 0); putBoolean("endOfTrack", value == "End of current file") }); dialog = null
-                }, { dialog = null })
+                "Sleep timer" -> if (currentBook != null) SleepTimerSheet(currentBook, playback,
+                    start = { minutes ->
+                        command(PlaybackService.SLEEP, Bundle().apply { putLong("minutes", minutes.toLong()) })
+                        dialog = null
+                    },
+                    extend = { minutes -> command(PlaybackService.SLEEP, Bundle().apply { putLong("extendMinutes", minutes.toLong()) }) },
+                    endOfChapter = {
+                        command(PlaybackService.SLEEP, Bundle().apply { putBoolean("endOfChapter", true) })
+                        dialog = null
+                    },
+                    turnOff = { command(PlaybackService.SLEEP); dialog = null },
+                    dismiss = { dialog = null })
                 "Sound" -> if (playback.castDevice != null) AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Sound while casting") }, text = { Text("Equalizer, volume boost, and skip silence apply only to playback on your phone. Use your Cast device’s volume controls while casting.") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } }) else SoundDialog(repo, { command(PlaybackService.EFFECTS) }, { dialog = null })
                 "Add bookmark" -> TextEntryDialog("Bookmark this moment", "Note", { note ->
                     bookmarkTarget?.let { target -> repo.bookmark(target.bookId, target.trackUri, target.positionMs, note.ifBlank { "Bookmark" }) }
@@ -724,10 +733,10 @@ private fun PlayerBookHeader(book: Book, source: CoverSource, modifier: Modifier
 private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boolean, browsing: Boolean, action: (String) -> Unit) {
     var more by remember { mutableStateOf(false) }
     val speed = state.speed.toString().removeSuffix(".0") + "×"
-    val timerRunning = state.endOfTrack || state.sleepRemainingMs > 0
+    val timerRunning = state.sleepTimer is SleepTimer.Chapter || state.sleepTimer is SleepTimer.Countdown
     val timer = when {
-        state.endOfTrack -> "End of file"
-        state.sleepRemainingMs > 0 -> BookMath.time(state.sleepRemainingMs)
+        state.sleepTimer is SleepTimer.Chapter -> "End of chapter"
+        state.sleepTimer is SleepTimer.Countdown -> countdownLabel(state.sleepRemainingMs)
         else -> "Sleep timer"
     }
     val timerDescription = if (timerRunning) "Sleep timer, $timer" else timer

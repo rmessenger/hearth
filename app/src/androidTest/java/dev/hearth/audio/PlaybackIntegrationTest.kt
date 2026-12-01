@@ -42,7 +42,8 @@ class PlaybackIntegrationTest {
 
     @Before fun prepareRealLibraryAndPlayer() = runBlocking {
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        device.wait(Until.findObject(By.desc("Settings")), 10_000).click()
+        device.wait(Until.findObject(By.desc("Library options")), 10_000).click()
+        device.wait(Until.findObject(By.text("Settings")), 5000).click()
         device.wait(Until.findObject(By.text("Choose folder")), 5000).click()
         device.wait(Until.findObject(By.text("Audiobooks")), 5000).click()
         device.wait(Until.findObject(By.text("USE THIS FOLDER")), 5000).click()
@@ -112,7 +113,37 @@ class PlaybackIntegrationTest {
         onMain { controller.seekTo(0, book.tracks[0].durationMs - 1000); controller.play() }
         val state = withTimeout(10_000) { PlaybackService.state.first { it.trackIndex == 1 && !it.playing } }
         assertTrue(state.positionMs < 1000)
-        assertFalse(state.endOfTrack)
+        assertTrue(state.sleepTimer is SleepTimer.Ended)
+    }
+    @Test fun chapterTimerStopsInsideAFileAndClearsWhenPlaybackResumes() = runBlocking {
+        val chapterName = "$name-Chapters"
+        val chapterDir = "$directory/$chapterName"
+        device.executeShellCommand("mkdir -p $chapterDir")
+        assertEquals("", device.executeShellCommand("cp /sdcard/hearth-test-chapters.m4b $chapterDir/story.m4b"))
+        val library = withTimeout(25_000) { repo.state.first { state -> state.books.any { it.title == chapterName } } }
+        val chapterBook = library.books.first { it.title == chapterName }
+        command(PlaybackService.OPEN, Bundle().apply { putString("book", chapterBook.id) })
+        command(PlaybackService.SLEEP, Bundle().apply { putBoolean("endOfChapter", true) })
+        onMain { controller.seekTo(0, 78_000); controller.setPlaybackSpeed(2f); controller.play() }
+        val ended = withTimeout(8000) { PlaybackService.state.first { it.sleepTimer is SleepTimer.Ended && !it.playing } }
+        assertEquals(0, ended.trackIndex)
+        assertTrue("Expected the second embedded chapter boundary: ${ended.positionMs}", ended.positionMs in 80_000L..80_500L)
+        onMain { controller.play() }
+        withTimeout(5000) { PlaybackService.state.first { it.playing && it.sleepTimer == SleepTimer.Off } }
+        Unit
+    }
+    @Test fun timedSleepPausesPlaybackAndClearsItsEndedStateOnResume() = runBlocking {
+        openBook()
+        onMain { controller.play() }
+        withTimeout(5000) { PlaybackService.state.first { it.playing } }
+        command(PlaybackService.SLEEP, Bundle().apply { putLong("minutes", 1) })
+        val ended = withTimeout(65_000) { PlaybackService.state.first { it.sleepTimer is SleepTimer.Ended && !it.playing } }
+        val timer = ended.sleepTimer as SleepTimer.Ended
+        assertEquals(1L, timer.minutes)
+        assertTrue(timer.pausedPlayback)
+        onMain { controller.play() }
+        withTimeout(5000) { PlaybackService.state.first { it.playing && it.sleepTimer == SleepTimer.Off } }
+        Unit
     }
     @Test fun mediaBrowsersCanDiscoverAndSelectAnAudiobook() {
         val future = onMain { MediaBrowser.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync() }

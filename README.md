@@ -31,7 +31,7 @@ The library refreshes on return to the app and checks for changes while open. Th
 - Embedded M4B chapters, supporting Nero chapter lists and QuickTime text chapter tracks. Previous/Next navigate chapters across files; files without chapter markers act as individual chapters.
 - Current chapter title, chapter scrubber, speed-adjusted chapter time remaining, overall book time remaining, and current-chapter highlighting in the chapter list. The separate 10-second back and 30-second forward controls skip by time.
 - Playback speed from 0.5× to 3×, silence skipping, configurable resume rewind, equalizer presets, and volume boost.
-- Sleep countdown with fade-out, end-of-file stop, and optional shake to reset/resume.
+- Extendable sleep countdown with fade-out, end-of-chapter stop, and optional shake to reset/resume.
 - Bookmarks, position history, character notes, listening totals, and New/Started/Finished classification.
 - Search, sorting, list/grid layouts, light/dark themes, and a home-screen playback widget.
 
@@ -62,7 +62,7 @@ scripts/seed-test-library.sh
 ./gradlew connectedDebugAndroidTest
 ```
 
-The seed script needs `adb` and `ffmpeg` in PATH. Tests cover automatic addition/removal, natural ordering, cover detection, speed/position persistence, background playback, media pause, cross-file seeks/history, and end-of-file sleep. JVM tests cover timeline arithmetic and both M4B chapter formats. See [validation notes](docs/validation.md).
+The seed script needs `adb` and `ffmpeg` in PATH. Tests cover automatic addition/removal, natural ordering, cover detection, speed/position persistence, background playback, media pause, cross-file seeks/history, and end-of-chapter sleep. JVM tests cover timeline arithmetic and both M4B chapter formats. See [validation notes](docs/validation.md).
 
 ### Chromecast
 

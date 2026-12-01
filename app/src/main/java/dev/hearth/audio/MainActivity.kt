@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -653,6 +654,7 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
         val compact = maxHeight < 520.dp * LocalDensity.current.fontScale || maxWidth < 340.dp
         val landscape = maxWidth >= 600.dp && maxWidth > maxHeight
         val tight = maxHeight < 300.dp * LocalDensity.current.fontScale
+        val singleToolRow = maxHeight < 280.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.25f)
         val controls: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!compact) Text("CHAPTER ${chapterIndex + 1} OF ${book.chapters.size}",
@@ -683,7 +685,7 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
                     IconButton(onClick = { skip(30_000) }) { Icon(Icons.Rounded.Forward30, "Forward 30 seconds", Modifier.size(32.dp)) }
                     IconButton(onClick = { seekChapter(book.chapters[chapterIndex + 1]) }, enabled = chapterIndex < book.chapters.lastIndex) { Icon(Icons.Rounded.SkipNext, "Next chapter") }
                 }
-                PlayerTools(state, compact, browsing, action)
+                PlayerTools(state, compact, singleToolRow, browsing, action)
             }
         }
         if (landscape) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -719,41 +721,73 @@ private fun PlayerBookHeader(book: Book, source: CoverSource, modifier: Modifier
 }
 
 @Composable
-private fun PlayerTools(state: PlaybackState, compact: Boolean, browsing: Boolean, action: (String) -> Unit) {
+private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boolean, browsing: Boolean, action: (String) -> Unit) {
     var more by remember { mutableStateOf(false) }
-    val timer = if (state.endOfTrack) "End of file" else if (state.sleepRemainingMs > 0) BookMath.time(state.sleepRemainingMs) else "Sleep timer"
-    Column(Modifier.fillMaxWidth()) {
-        if (!compact) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { action("Speed") }, modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.Speed, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("${state.speed}× speed", maxLines = 1) }
-            if (!browsing) OutlinedButton(onClick = { action("Sleep timer") }, modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.Bedtime, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(timer, maxLines = 1) }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = if (compact) 0.dp else 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            if (compact) {
-                IconButton(onClick = { action("Speed") }, modifier = Modifier.width(72.dp).semantics { contentDescription = "Playback speed" }) { Text("${state.speed.toString().removeSuffix(".0")}×", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-                if (!browsing) IconButton(onClick = { action("Sleep timer") }) { Icon(Icons.Rounded.Bedtime, "Sleep timer", tint = if (state.sleepRemainingMs > 0 || state.endOfTrack) MaterialTheme.colorScheme.primary else LocalContentColor.current) }
-                IconButton(onClick = { action("Chapters") }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Chapters") }
-            } else {
-                ActionIcon("Bookmark", "Add bookmark", Icons.Rounded.BookmarkAdd, action)
-                ActionIcon("Chapters", "Chapters", Icons.AutoMirrored.Rounded.QueueMusic, action)
-                if (!browsing) ActionIcon("Sound", "Sound", Icons.Rounded.Tune, action)
+    val speed = state.speed.toString().removeSuffix(".0") + "×"
+    val timerRunning = state.endOfTrack || state.sleepRemainingMs > 0
+    val timer = when {
+        state.endOfTrack -> "End of file"
+        state.sleepRemainingMs > 0 -> BookMath.time(state.sleepRemainingMs)
+        else -> "Sleep timer"
+    }
+    val timerDescription = if (timerRunning) "Sleep timer, $timer" else timer
+    val timerColor = if (timerRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(Modifier.fillMaxWidth().padding(bottom = if (compact) 4.dp else 12.dp)) {
+        if (!singleRow) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                PlayerSetting("$speed speed", "Playback speed, $speed", Icons.Rounded.Speed,
+                    { action("Speed") }, Modifier.weight(1f, fill = false))
+                if (!browsing) PlayerSetting(timer, timerDescription, Icons.Rounded.Bedtime,
+                    { action("Sleep timer") }, Modifier.weight(1f, fill = false), timerColor)
             }
-            Box {
-                if (compact) IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreHoriz, "More playback options") }
-                else ActionIcon("More", "More playback options", Icons.Rounded.MoreHoriz) { more = true }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = if (singleRow) 0.dp else 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (singleRow) {
+                PlayerTool(speed, "Playback speed, $speed", Icons.Rounded.Speed, { action("Speed") }, Modifier.weight(1f))
+                if (!browsing) PlayerTool(timer, timerDescription, Icons.Rounded.Bedtime, { action("Sleep timer") },
+                    Modifier.weight(1f), timerColor)
+            }
+            PlayerTool("Bookmark", "Add bookmark", Icons.Rounded.BookmarkAdd, { action("Add bookmark") }, Modifier.weight(1f))
+            PlayerTool("Chapters", "Chapters", Icons.AutoMirrored.Rounded.QueueMusic, { action("Chapters") }, Modifier.weight(1f))
+            Box(Modifier.weight(1f)) {
+                PlayerTool("More", "More playback options", Icons.Rounded.MoreHoriz, { more = true }, Modifier.fillMaxWidth())
                 DropdownMenu(more, { more = false }) {
-                    val options = (if (compact) listOf("Add bookmark", "Sound", "Bookmarks", "History", "Characters") else listOf("Bookmarks", "History", "Characters"))
-                        .filterNot { browsing && it == "Sound" }
-                    options.forEach { name -> DropdownMenuItem(text = { Text(name) }, onClick = { more = false; action(name) }) }
+                    if (!browsing) {
+                        DropdownMenuItem(text = { Text("Sound") }, onClick = { more = false; action("Sound") })
+                        HorizontalDivider()
+                    }
+                    listOf("Bookmarks", "History", "Characters").forEach { name ->
+                        DropdownMenuItem(text = { Text(name) }, onClick = { more = false; action(name) })
+                    }
                 }
             }
         }
     }
 }
 
-@Composable private fun ActionIcon(label: String, description: String, icon: ImageVector, action: (String) -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        IconButton(onClick = { action(description) }) { Icon(icon, description) }
-        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+@Composable
+private fun PlayerSetting(label: String, description: String, icon: ImageVector, action: () -> Unit, modifier: Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    TextButton(onClick = action, modifier = modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
+        colors = ButtonDefaults.textButtonColors(contentColor = color), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+        Icon(icon, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, Modifier.clearAndSetSemantics {}, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun PlayerTool(label: String, description: String, icon: ImageVector, action: () -> Unit, modifier: Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface) {
+    Column(modifier.clip(MaterialTheme.shapes.medium).clickable(role = Role.Button, onClick = action)
+        .semantics { contentDescription = description }
+        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 2.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+        Icon(icon, null, Modifier.size(24.dp), tint = color)
+        Text(label, Modifier.clearAndSetSemantics {}, color = color, style = MaterialTheme.typography.labelSmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

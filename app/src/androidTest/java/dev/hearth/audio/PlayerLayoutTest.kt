@@ -60,7 +60,9 @@ class PlayerLayoutTest {
             val viewport = device.wait(Until.findObject(By.desc("Player viewport")), 5000).visibleBounds
             device.waitForIdle()
             device.takeScreenshot(File(instrumentation.targetContext.getExternalFilesDir(null), "player-$width-$height-$fontScale.png"))
-            listOf("Play", "Previous chapter", "Next chapter", "Back 10 seconds", "Forward 30 seconds", "Chapters", "Chapter progress", "More playback options").forEach { name ->
+            val controls = listOf("Play", "Previous chapter", "Next chapter", "Back 10 seconds", "Forward 30 seconds",
+                "Playback speed, 1×", "Add bookmark", "Chapters", "Chapter progress", "More playback options")
+            (controls + listOf("Sleep timer").filterNot { browsing }).forEach { name ->
                 val control = device.wait(Until.findObject(By.desc(name)), 3000)
                 assertNotNull("Missing $name at $width × $height / $fontScale", control)
                 val target = generateSequence(control) { it.parent }.firstOrNull { it.isClickable } ?: control
@@ -73,6 +75,7 @@ class PlayerLayoutTest {
             assertTrue(device.wait(Until.hasObject(By.text("Bookmarks")), 3000))
             assertTrue(device.hasObject(By.text("History")))
             assertTrue(device.hasObject(By.text("Characters")))
+            assertEquals(!browsing, device.hasObject(By.text("Sound")))
             device.pressBack()
         }
     }

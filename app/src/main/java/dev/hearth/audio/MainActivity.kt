@@ -653,6 +653,8 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
     val chapterIndex = BookMath.chapterIndex(book, state.trackIndex, state.positionMs)
     val chapter = book.chapters.getOrNull(chapterIndex) ?: return
     val elapsed = (state.positionMs - chapter.startMs).coerceIn(0, chapter.durationMs)
+    val restartChapter = elapsed >= 3_000
+    val previousChapter = if (restartChapter) chapter else book.chapters.getOrNull(chapterIndex - 1)
     var dragPosition by remember(book.id, chapterIndex) { mutableStateOf<Float?>(null) }
     val shownElapsed = (dragPosition?.toLong() ?: elapsed).coerceIn(0, chapter.durationMs)
     fun seekChapter(target: BookChapter, elapsedMs: Long = 0) {
@@ -686,7 +688,9 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
                     Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().padding(vertical = if (tight) 2.dp else if (compact) 4.dp else 12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { seekChapter(book.chapters[chapterIndex - 1]) }, enabled = chapterIndex > 0) { Icon(Icons.Rounded.SkipPrevious, "Previous chapter") }
+                    IconButton(onClick = { previousChapter?.let { seekChapter(it) } }, enabled = previousChapter != null) {
+                        Icon(Icons.Rounded.SkipPrevious, if (restartChapter) "Restart chapter" else "Previous chapter")
+                    }
                     IconButton(onClick = { skip(-10_000) }) { Icon(Icons.Rounded.Replay10, "Back 10 seconds", Modifier.size(32.dp)) }
                     FilledIconButton(onClick = toggle, modifier = Modifier.size(if (tight) 48.dp else if (compact) 56.dp else 72.dp), shape = CircleShape) {
                         Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (state.playing) "Pause" else "Play", Modifier.size(36.dp))

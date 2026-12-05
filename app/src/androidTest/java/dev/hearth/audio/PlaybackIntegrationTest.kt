@@ -240,8 +240,7 @@ class PlaybackIntegrationTest {
         val library = withTimeout(25_000) { repo.state.first { state -> state.books.any { it.title == chapterName } } }
         val chapterBook = library.books.first { it.title == chapterName }
         assertEquals(listOf("The Beginning", "The Journey", "The Homecoming"), chapterBook.chapters.map { it.title })
-        device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000).text = chapterName
-        device.wait(Until.findObject(By.text(chapterName).clazz("android.widget.TextView")), 5000).click()
+        device.wait(Until.findObject(By.text(chapterName)), 5000).click()
         clickPlayerControl("Play")
         withTimeout(5000) { PlaybackService.state.first { it.bookId == chapterBook.id } }
         assertTrue(device.wait(Until.hasObject(By.text("CHAPTER 1 OF 3")), 5000))
@@ -251,6 +250,8 @@ class PlaybackIntegrationTest {
         withTimeout(5000) { PlaybackService.state.first { !it.playing } }
         onMain { controller.seekTo(0, 20_000) }
         withTimeout(5000) { PlaybackService.state.first { it.positionMs == 20_000L } }
+        clickPlayerControl("Restart chapter")
+        withTimeout(5000) { PlaybackService.state.first { it.trackIndex == 0 && it.positionMs == 0L } }
         clickPlayerControl("Next chapter")
         withTimeout(5000) { PlaybackService.state.first { it.positionMs == 40_000L } }
         assertTrue(device.wait(Until.hasObject(By.text("CHAPTER 2 OF 3")), 5000))
@@ -276,6 +277,15 @@ class PlaybackIntegrationTest {
         clickPlayerControl("Previous chapter")
         assertTrue(device.wait(Until.hasObject(By.text("CHAPTER 2 OF 3")), 5000))
         assertEquals(40_000L, PlaybackService.state.value.positionMs)
+        onMain { controller.seekTo(0, 60_000) }
+        withTimeout(5000) { PlaybackService.state.first { it.positionMs == 60_000L } }
+        clickPlayerControl("Restart chapter")
+        withTimeout(5000) { PlaybackService.state.first { it.positionMs == 40_000L } }
+        clickPlayerControl("Previous chapter")
+        withTimeout(5000) { PlaybackService.state.first { it.positionMs == 0L } }
+        assertFalse(onMain { controller.playWhenReady })
+        clickPlayerControl("Next chapter")
+        withTimeout(5000) { PlaybackService.state.first { it.positionMs == 40_000L } }
         onMain { controller.play() }
         withTimeout(5000) { PlaybackService.state.first { it.playing } }
         clickPlayerControl("Next chapter")

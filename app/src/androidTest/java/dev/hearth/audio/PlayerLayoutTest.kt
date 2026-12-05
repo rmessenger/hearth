@@ -61,7 +61,7 @@ class PlayerLayoutTest {
             device.waitForIdle()
             device.takeScreenshot(File(instrumentation.targetContext.getExternalFilesDir(null), "player-$width-$height-$fontScale.png"))
             val controls = listOf("Play", "Restart chapter", "Next chapter", "Back 10 seconds", "Forward 30 seconds",
-                "Playback speed, 1×", "Add bookmark", "Chapters", "Chapter progress", "More playback options")
+                "Playback speed, 1×", "Bookmarks", "Chapters", "Chapter progress", "More playback options")
             (controls + listOf("Sleep timer").filterNot { browsing }).forEach { name ->
                 val control = device.wait(Until.findObject(By.desc(name)), 3000)
                 assertNotNull("Missing $name at $width × $height / $fontScale", control)
@@ -72,8 +72,8 @@ class PlayerLayoutTest {
             }
             assertFalse(device.hasObject(By.pkg(instrumentation.targetContext.packageName).scrollable(true)))
             device.findObject(By.desc("More playback options")).click()
-            assertTrue(device.wait(Until.hasObject(By.text("Bookmarks")), 3000))
-            assertTrue(device.hasObject(By.text("History")))
+            assertTrue(device.wait(Until.hasObject(By.text("History")), 3000))
+            assertFalse(device.hasObject(By.text("Bookmarks")))
             assertTrue(device.hasObject(By.text("Characters")))
             assertEquals(!browsing, device.hasObject(By.text("Sound")))
             device.pressBack()

@@ -19,7 +19,7 @@ class HearthWidget : AppWidgetProvider() {
             val book = repo.state.value.books.firstOrNull { it.id == repo.preferences.getString("currentBook", null) }
             val views = RemoteViews(context.packageName, R.layout.widget)
             views.setTextViewText(R.id.widget_title, book?.title ?: "Hearth · Choose a book")
-            views.setTextViewText(R.id.widget_play, if (PlaybackService.state.value.playing) "Ⅱ" else "▶")
+            views.setTextViewText(R.id.widget_play, if (PlaybackService.state.value.showPause) "Ⅱ" else "▶")
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             views.setOnClickPendingIntent(R.id.widget_title, open)
             listOf(R.id.widget_back to "dev.hearth.BACK", R.id.widget_play to "dev.hearth.TOGGLE", R.id.widget_next to "dev.hearth.FORWARD").forEach { (id, action) ->

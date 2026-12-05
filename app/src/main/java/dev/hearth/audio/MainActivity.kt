@@ -51,6 +51,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -143,8 +147,18 @@ fun Hearth(repo: LibraryRepository) {
         }
         var dialog by rememberSaveable { mutableStateOf<String?>(null) }
         var selectedId by rememberSaveable { mutableStateOf("") }
-        var bookmarkTarget by remember { mutableStateOf<BookmarkTarget?>(null) }
         val snackbar = remember { SnackbarHostState() }
+        var snackbarBounds by remember { mutableStateOf(IntRect.Zero) }
+        var deletedBookmarks by rememberSaveable { mutableStateOf(arrayListOf<DeletedBookmark>()) }
+        LaunchedEffect(deletedBookmarks) {
+            val batch = deletedBookmarks
+            if (batch.isNotEmpty()) {
+                val message = if (batch.size == 1) "Bookmark deleted" else "${batch.size} bookmarks deleted"
+                val result = snackbar.showSnackbar(message, actionLabel = "Undo", duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed) repo.restoreBookmarks(batch)
+                if (deletedBookmarks === batch) deletedBookmarks = arrayListOf()
+            }
+        }
         val scope = rememberCoroutineScope()
         DisposableEffect(context) {
             val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
@@ -197,10 +211,10 @@ fun Hearth(repo: LibraryRepository) {
             } else navigate(if (screen in listOf("Bookmarks", "Characters", "History", "Chapters")) "Player" else "Library")
         }
         LaunchedEffect(screen) {
-            // Restore the former Chapters destination as a sheet after an app update.
-            if (screen == "Chapters") {
+            // Restore former full-screen lists as sheets after an app update.
+            if (screen == "Chapters" || screen == "Bookmarks") {
+                dialog = screen
                 navigate("Player")
-                dialog = "Chapters"
             }
         }
         fun seekViewedBook(index: Int, position: Long) {
@@ -220,14 +234,6 @@ fun Hearth(repo: LibraryRepository) {
         }
         fun setBookStatus(book: Book, status: String) {
             repo.updateProgress(book.id) { it.copy(status = status) }
-        }
-        fun showDialog(name: String) {
-            if (name == "Add bookmark" && selectedBook != null) {
-                selectedBook.tracks.getOrNull(viewedPlayback.trackIndex)?.let {
-                    bookmarkTarget = BookmarkTarget(selectedBook.id, it.uri, viewedPlayback.positionMs)
-                }
-            }
-            dialog = name
         }
         val focusManager = LocalFocusManager.current
         fun changeLibrarySort(sort: String) {
@@ -270,7 +276,11 @@ fun Hearth(repo: LibraryRepository) {
             val pageProgress = progress[pageBook?.id] ?: BookProgress()
             val pagePlayback = playbackFor(pageBook, pageProgress)
             Scaffold(
-                snackbarHost = { SnackbarHost(snackbar) },
+                snackbarHost = {
+                    SnackbarHost(snackbar, Modifier.onGloballyPositioned {
+                        if (it.size.height > 0 && visiblePage == page) snackbarBounds = IntRect(it.positionInWindow().round(), it.size)
+                    })
+                },
                 topBar = {
                     if (pageScreen == "Library") {
                         LibraryHeader(libraryHeader, dark, library.books.isNotEmpty(), librarySearch, searching,
@@ -305,7 +315,7 @@ fun Hearth(repo: LibraryRepository) {
                                 Text(currentBook.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                                 Text("${BookMath.time(playback.positionMs)} · ${playback.speed}×", fontSize = 12.sp, color = Gold)
                             }
-                            IconButton(onClick = { if (playback.playing) controller?.pause() else controller?.play() }) { Icon(if (playback.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playback.playing) "Pause current book" else "Play current book") }
+                            IconButton(onClick = { if (playback.showPause) controller?.pause() else controller?.play() }) { Icon(if (playback.showPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playback.showPause) "Pause current book" else "Play current book") }
                         }
                     }
                 }
@@ -318,7 +328,7 @@ fun Hearth(repo: LibraryRepository) {
                         }
                         "Player" -> if (pageBook != null) PlayerScreen(pageBook, pagePlayback,
                             toggle = {
-                                if (pageActive) { if (playback.playing) controller?.pause() else controller?.play() }
+                                if (pageActive) { if (playback.showPause) controller?.pause() else controller?.play() }
                                 else command(PlaybackService.OPEN, Bundle().apply { putString("book", pageBook.id); putBoolean("play", true) })
                             },
                             skip = { delta ->
@@ -326,13 +336,13 @@ fun Hearth(repo: LibraryRepository) {
                                 else seekViewedBook(BookMath.absolute(pageBook, pageProgress.trackUri, pagePlayback.positionMs) + delta)
                             },
                             seek = { seekViewedBook(it) },
-                            action = { name -> when (name) { "Speed", "Sleep timer", "Add bookmark", "Sound", "Chapters" -> showDialog(name); else -> navigate(name) } },
+                            action = { name -> when (name) { "Speed", "Sleep timer", "Bookmarks", "Sound", "Chapters" -> dialog = name; else -> navigate(name) } },
                             browsing = !pageActive, fetchingCover = pageBook.id in library.fetchingCovers)
                             else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { navigate("Library") })
                         "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { navigate("Listening statistics") })
                         "Listening statistics" -> StatisticsScreen(library.books, progress)
-                        "Bookmarks", "History", "Characters" -> if (pageBook != null) NotesScreen(pageScreen, pageBook, pageProgress, repo,
-                            { index, position -> seekViewedBook(index, position); navigate("Player") }, { showDialog(it) })
+                        "History", "Characters" -> if (pageBook != null) NotesScreen(pageScreen, pageBook, pageProgress, repo,
+                            { index, position -> seekViewedBook(index, position); navigate("Player") }, { dialog = it })
                     }
                 }
             }
@@ -341,10 +351,7 @@ fun Hearth(repo: LibraryRepository) {
             val book = selectedBook
             when (dialog) {
                 "Chapters" -> if (book != null) ChapterPickerSheet(book, viewedPlayback,
-                    choose = { chapter ->
-                        seekViewedBook(chapter.trackIndex, chapter.startMs)
-                        dialog = null
-                    },
+                    seek = ::seekViewedBook,
                     dismiss = { dialog = null })
                 "Speed" -> PlaybackSpeedSheet(viewedPlayback.speed, { speed ->
                     if (viewingActiveBook) controller?.setPlaybackSpeed(speed)
@@ -363,10 +370,12 @@ fun Hearth(repo: LibraryRepository) {
                     turnOff = { command(PlaybackService.SLEEP); dialog = null },
                     dismiss = { dialog = null })
                 "Sound" -> if (playback.castDevice != null) AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Sound while casting") }, text = { Text("Equalizer, volume boost, and skip silence apply only to playback on your phone. Use your Cast device’s volume controls while casting.") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } }) else SoundDialog(repo, { command(PlaybackService.EFFECTS) }, { dialog = null })
-                "Add bookmark" -> TextEntryDialog("Bookmark this moment", "Note", { note ->
-                    bookmarkTarget?.let { target -> repo.bookmark(target.bookId, target.trackUri, target.positionMs, note.ifBlank { "Bookmark" }) }
-                    dialog = null
-                }, { dialog = null })
+                "Bookmarks", "Add bookmark" -> if (book != null) key(book.id) {
+                    BookmarksSheet(book, viewedPlayback, viewedProgress.bookmarks, repo,
+                        snackbar = snackbar.currentSnackbarData, snackbarBounds = snackbarBounds, remove = { mark ->
+                            repo.deleteBookmark(book.id, mark)?.let { deletedBookmarks = ArrayList(deletedBookmarks + it) }
+                        }, seek = ::seekViewedBook, dismiss = { dialog = null })
+                }
                 "Add character" -> CharacterDialog({ name, note ->
                     if (book != null) repo.updateProgress(book.id) { it.copy(characters = it.characters + CharacterNote(UUID.randomUUID().toString(), name, note)) }
                     dialog = null
@@ -706,7 +715,7 @@ internal fun PlayerScreen(book: Book, state: PlaybackState, toggle: () -> Unit, 
                     }
                     IconButton(onClick = { skip(-10_000) }) { Icon(Icons.Rounded.Replay10, "Back 10 seconds", Modifier.size(32.dp)) }
                     FilledIconButton(onClick = toggle, modifier = Modifier.size(if (tight) 48.dp else if (compact) 56.dp else 72.dp), shape = CircleShape) {
-                        Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (state.playing) "Pause" else "Play", Modifier.size(36.dp))
+                        Icon(if (state.showPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (state.showPause) "Pause" else "Play", Modifier.size(36.dp))
                     }
                     IconButton(onClick = { skip(30_000) }) { Icon(Icons.Rounded.Forward30, "Forward 30 seconds", Modifier.size(32.dp)) }
                     IconButton(onClick = { seekChapter(book.chapters[chapterIndex + 1]) }, enabled = chapterIndex < book.chapters.lastIndex) { Icon(Icons.Rounded.SkipNext, "Next chapter") }
@@ -775,7 +784,7 @@ private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boole
                 if (!browsing) PlayerTool(timer, timerDescription, Icons.Rounded.Bedtime, { action("Sleep timer") },
                     Modifier.weight(1f), timerColor)
             }
-            PlayerTool("Bookmark", "Add bookmark", Icons.Rounded.BookmarkAdd, { action("Add bookmark") }, Modifier.weight(1f))
+            PlayerTool("Bookmarks", "Bookmarks", Icons.Rounded.Bookmarks, { action("Bookmarks") }, Modifier.weight(1f))
             PlayerTool("Chapters", "Chapters", Icons.AutoMirrored.Rounded.QueueMusic, { action("Chapters") }, Modifier.weight(1f))
             Box(Modifier.weight(1f)) {
                 PlayerTool("More", "More playback options", Icons.Rounded.MoreHoriz, { more = true }, Modifier.fillMaxWidth())
@@ -784,7 +793,7 @@ private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boole
                         DropdownMenuItem(text = { Text("Sound") }, onClick = { more = false; action("Sound") })
                         HorizontalDivider()
                     }
-                    listOf("Bookmarks", "History", "Characters").forEach { name ->
+                    listOf("History", "Characters").forEach { name ->
                         DropdownMenuItem(text = { Text(name) }, onClick = { more = false; action(name) })
                     }
                 }

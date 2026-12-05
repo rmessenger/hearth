@@ -16,6 +16,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaBrowser
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -211,16 +214,25 @@ class PlaybackIntegrationTest {
         assertTrue(PlaybackService.state.value.playing)
         assertEquals(0, PlaybackService.state.value.trackIndex)
         assertTrue(PlaybackService.state.value.positionMs > 20_000)
-        clickPlayerControl("More playback options")
-        device.wait(Until.findObject(By.text("Bookmarks")), 5000).click()
-        device.wait(Until.findObject(By.text("Bookmark current position")), 5000).click()
+        clickPlayerControl("Bookmarks")
+        assertTrue(device.wait(Until.hasObject(By.text("No saved bookmarks yet.")), 5000))
+        device.findObject(By.text("Save this moment")).click()
+        device.wait(Until.findObject(By.desc("Name bookmark at Chapter 2 · 0:00")), 5000).click()
         device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000).text = "Browse bookmark"
-        device.findObject(By.text("Save")).click()
-        withTimeout(5000) { repo.progress.first { it[other.id]?.bookmarks?.size == 1 } }
+        device.findObject(By.text("Save name")).click()
+        withTimeout(5000) { repo.progress.first { it[other.id]?.bookmarks?.singleOrNull()?.note == "Browse bookmark" } }
         assertEquals(40_000L, repo.getProgress(other.id).bookmarks.single().positionMs)
         assertTrue(repo.getProgress(book.id).bookmarks.isEmpty())
         device.pressBack()
         assertTrue(device.wait(Until.hasObject(By.text("Book details")), 5000))
+        clickPlayerControl("Chapters")
+        device.wait(Until.findObject(By.desc("Go to The Beginning")), 5000).click()
+        clickPlayerControl("Bookmarks")
+        device.wait(Until.findObject(By.text("Browse bookmark")), 5000).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Book details")), 5000))
+        assertEquals(40_000L, repo.getProgress(other.id).positionMs)
+        assertEquals(book.id, PlaybackService.state.value.bookId)
+        assertTrue(PlaybackService.state.value.playing)
         clickPlayerControl("Play")
         val switched = withTimeout(5000) { PlaybackService.state.first { it.bookId == other.id && it.playing } }
         assertTrue(switched.positionMs in 40_000L..45_000L)
@@ -229,6 +241,127 @@ class PlaybackIntegrationTest {
         assertEquals(other.tracks.single().uri, onMain { controller.currentMediaItem?.mediaId })
         assertTrue(device.wait(Until.hasObject(By.text("Now listening")), 5000))
         assertFalse(device.hasObject(By.desc("Pause current book")))
+    }
+    @Test fun bookmarksCaptureTheMomentWhenOpenedAndSeekWithoutStartingPlayback() = runBlocking {
+        openBook()
+        onMain { controller.seekTo(0, 20_000) }
+        withTimeout(5000) { PlaybackService.state.first { it.positionMs == 20_000L } }
+        device.wait(Until.findObject(By.text(name)), 5000).click()
+        clickPlayerControl("Bookmarks")
+        assertTrue(device.wait(Until.hasObject(By.text("Chapter 1 · 0:20")), 5000))
+        assertTrue(repo.getProgress(book.id).bookmarks.isEmpty())
+        onMain { controller.seekTo(1, 45_000) }
+        withTimeout(5000) { PlaybackService.state.first { it.trackIndex == 1 && it.positionMs == 45_000L } }
+        device.findObject(By.text("Save this moment")).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Saved here")), 5000))
+        val mark = repo.getProgress(book.id).bookmarks.single()
+        assertEquals(book.tracks.first().uri, mark.trackUri)
+        assertEquals(20_000L, mark.positionMs)
+        device.findObject(By.text("Chapter 1")).click()
+        withTimeout(5000) { PlaybackService.state.first { it.trackIndex == 0 && it.positionMs == 20_000L } }
+        assertFalse(onMain { controller.playWhenReady })
+        clickPlayerControl("Bookmarks")
+        assertTrue(device.wait(Until.hasObject(By.text("Saved here")), 5000))
+        device.findObject(By.desc("Remove Chapter 1 · 0:20")).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Undo")), 5000))
+        assertTrue(repo.getProgress(book.id).bookmarks.isEmpty())
+        assertTrue(device.wait(Until.hasObject(By.text("No saved bookmarks yet.")), 15_000))
+    }
+    @Test fun renameAnOlderBookmarkOrClearItsNameWithoutSeeking() = runBlocking {
+        openBook()
+        val original = onMain {
+            repo.bookmark(book.id, book.tracks[1].uri, 45_000L, "An earlier name")
+            repo.getProgress(book.id).bookmarks.single()
+        }
+        device.wait(Until.findObject(By.text(name)), 5000).click()
+        clickPlayerControl("Bookmarks")
+        device.wait(Until.findObject(By.desc("Rename An earlier name")), 5000).click()
+        val field = By.clazz("android.widget.EditText")
+        device.wait(Until.findObject(field), 5000).text = "Discard this"
+        device.findObject(By.text("Cancel")).click()
+        device.wait(Until.findObject(By.desc("Rename An earlier name")), 5000).click()
+        device.wait(Until.findObject(field), 5000).text = "Bookmark"
+        device.findObject(By.text("Save name")).click()
+        device.wait(Until.findObject(By.desc("Rename Bookmark")), 5000).click()
+        val persisted = repo.preferences.getString("progress:${book.id}", null)!!
+        assertEquals(original.copy(note = "Bookmark"), LibraryRepository.decodeProgress(org.json.JSONObject(persisted)).bookmarks.single())
+        val legacy = org.json.JSONObject(persisted).apply { remove("bookmarkNamesVersion") }
+        assertEquals(original.copy(note = ""), LibraryRepository.decodeProgress(legacy).bookmarks.single())
+        device.wait(Until.findObject(field), 5000).text = ""
+        device.findObject(By.text("Save name")).click()
+        assertTrue(device.wait(Until.hasObject(By.desc("Name bookmark at Chapter 2 · 0:45")), 5000))
+        assertEquals(original.copy(note = ""), repo.getProgress(book.id).bookmarks.single())
+        assertEquals(0, PlaybackService.state.value.trackIndex)
+        assertFalse(onMain { controller.playWhenReady })
+    }
+    @Test fun bookmarkUndoOverlaysTheListAndStaysInPlaceOnDismiss() = runBlocking {
+        openBook()
+        onMain {
+            (1..12).forEach { repo.bookmark(book.id, book.tracks[0].uri, it * 1000L, "Moment $it") }
+        }
+        device.wait(Until.findObject(By.text(name)), 5000).click()
+        clickPlayerControl("Bookmarks")
+        val title = By.text("Bookmarks").clazz("android.widget.TextView")
+        val header = device.wait(Until.findObject(title), 5000).visibleBounds
+        val first = device.findObject(By.text("Moment 12")).visibleBounds
+        device.findObject(By.desc("Remove Moment 11")).click()
+        val undo = device.wait(Until.findObject(By.text("Undo")), 5000).visibleBounds
+        assertEquals(header, device.findObject(title).visibleBounds)
+        assertEquals(first, device.findObject(By.text("Moment 12")).visibleBounds)
+        val list = device.findObject(By.scrollable(true)).visibleBounds
+        repeat(3) { device.swipe(list.centerX(), list.centerY(), list.centerX(), list.top + 12, 12) }
+        val last = device.wait(Until.findObject(By.desc("Remove Moment 1")), 3000).visibleBounds
+        assertTrue("Last bookmark $last should clear Undo $undo", last.bottom <= undo.top)
+        device.pressBack()
+        val playerUndo = device.wait(Until.findObject(By.text("Undo")), 3000)
+        assertEquals("Undo should stay at the same place on screen", undo, playerUndo.visibleBounds)
+        playerUndo.click()
+        withTimeout(3000) { repo.progress.first { it[book.id]?.bookmarks?.size == 12 } }
+        Unit
+    }
+    @Test fun undoRestoresDeletedBookmarksInOrderAndPlayingSelectionsKeepPauseVisible() = runBlocking {
+        openBook()
+        val marks = onMain {
+            repo.bookmark(book.id, book.tracks[0].uri, 20_000, "First moment")
+            repo.bookmark(book.id, book.tracks[1].uri, 40_000, "Second moment")
+            controller.play()
+            repo.getProgress(book.id).bookmarks
+        }
+        withTimeout(5000) { PlaybackService.state.first { it.playing } }
+        device.wait(Until.findObject(By.text(name)), 5000).click()
+        clickPlayerControl("Bookmarks")
+        val title = By.text("Bookmarks").clazz("android.widget.TextView")
+        val shortListHeader = device.wait(Until.findObject(title), 5000).visibleBounds
+        device.wait(Until.findObject(By.desc("Remove First moment")), 5000).click()
+        val undo = device.wait(Until.findObject(By.text("Undo")), 5000)
+        assertEquals(shortListHeader, device.findObject(title).visibleBounds)
+        undo.click()
+        assertEquals(marks, repo.getProgress(book.id).bookmarks)
+        device.wait(Until.findObject(By.desc("Remove First moment")), 5000).click()
+        device.wait(Until.findObject(By.desc("Remove Second moment")), 5000).click()
+        assertTrue(device.wait(Until.hasObject(By.text("2 bookmarks deleted")), 5000))
+        device.pressBack()
+        device.wait(Until.findObject(By.text("Undo")), 5000).click()
+        assertEquals(marks, repo.getProgress(book.id).bookmarks)
+
+        val wrongButton = java.util.concurrent.atomic.AtomicBoolean(false)
+        val observer = launch(Dispatchers.Main.immediate) {
+            PlaybackService.state.collect { state ->
+                wrongButton.compareAndSet(false, !state.showPause)
+            }
+        }
+        try {
+            clickPlayerControl("Bookmarks")
+            device.wait(Until.findObject(By.text("Second moment")), 5000).click()
+            withTimeout(5000) { PlaybackService.state.first { it.trackIndex == 1 && it.positionMs >= 40_000 && it.playing } }
+            clickPlayerControl("Chapters")
+            device.wait(Until.findObject(By.desc("Go to chapter2")), 5000).click()
+            withTimeout(5000) { PlaybackService.state.first { it.trackIndex == 0 && it.playing } }
+            assertTrue(device.wait(Until.hasObject(By.desc("Pause")), 5000))
+            assertFalse("The transport showed Play during a playing seek", wrongButton.get())
+        } finally {
+            observer.cancelAndJoin()
+        }
     }
     @Test fun embeddedChaptersNavigateWhilePausedAndShowCurrentProgress() = runBlocking {
         val chapterName = "$name-Chapters"

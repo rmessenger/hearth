@@ -65,17 +65,14 @@ fun NotesScreen(screen: String, book: Book, progress: BookProgress, repo: Librar
                     ListItem(headlineContent = { Text(character.name) }, supportingContent = { Text(character.note) }, trailingContent = { IconButton(onClick = { repo.updateProgress(book.id) { it.copy(characters = it.characters.filterNot { note -> note.id == character.id }) } }) { Icon(Icons.Rounded.DeleteOutline, "Remove ${character.name}") } })
                 }
             }
-            else -> {
-                val marks = if (screen == "Bookmarks") progress.bookmarks else progress.history
-                if (screen == "Bookmarks") item { Button(onClick = { dialog("Add bookmark") }) { Icon(Icons.Rounded.BookmarkAdd, null); Text("Bookmark current position") } }
-                if (marks.isEmpty()) item { Text(if (screen == "Bookmarks") "Save moments you’d like to return to." else "Previous positions will appear here when you open a book or seek.") }
+            "History" -> {
+                val marks = progress.history
+                if (marks.isEmpty()) item { Text("Previous positions will appear here when you open a book or seek.") }
                 items(marks, key = { it.id }) { mark ->
                     val index = book.tracks.indexOfFirst { it.uri == mark.trackUri }
                     ListItem(headlineContent = { Text(mark.note) }, supportingContent = {
                         Text("${if (index < 0) "File unavailable" else "File ${index + 1}"} · ${BookMath.time(mark.positionMs)}\n${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(mark.created))}")
-                    }, leadingContent = { IconButton(onClick = { seek(index, mark.positionMs) }, enabled = index >= 0) { Icon(Icons.Rounded.PlayArrow, "Go to ${mark.note}") } }, trailingContent = {
-                        if (screen == "Bookmarks") IconButton(onClick = { repo.updateProgress(book.id) { it.copy(bookmarks = it.bookmarks.filterNot { bookmark -> bookmark.id == mark.id }) } }) { Icon(Icons.Rounded.DeleteOutline, "Remove bookmark") }
-                    })
+                    }, leadingContent = { IconButton(onClick = { seek(index, mark.positionMs) }, enabled = index >= 0) { Icon(Icons.Rounded.PlayArrow, "Go to ${mark.note}") } })
                 }
             }
         }
@@ -96,11 +93,6 @@ fun StatisticsScreen(books: List<Book>, progress: Map<String, BookProgress>) {
     }
 }
 
-@Composable
-fun TextEntryDialog(title: String, label: String, save: (String) -> Unit, dismiss: () -> Unit) {
-    var text by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = { OutlinedTextField(text, { text = it }, label = { Text(label) }) }, confirmButton = { TextButton(onClick = { save(text) }) { Text("Save") } }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
-}
 @Composable
 fun CharacterDialog(save: (String, String) -> Unit, dismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }

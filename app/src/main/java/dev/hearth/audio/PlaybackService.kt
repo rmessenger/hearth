@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.*
+import androidx.media3.common.util.Util
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.RemoteCastPlayer
 import com.google.android.gms.cast.framework.CastContext
@@ -163,6 +164,10 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
                 publish()
             }
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
+                    publish()
+                    HearthWidget.updateAll(this@PlaybackService)
+                }
                 if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_IS_PLAYING_CHANGED,
                         Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_TIMELINE_CHANGED)) scheduleChapterStop()
             }
@@ -360,7 +365,8 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
     private fun publish() {
         val next = PlaybackState(currentBookId, player.currentMediaItemIndex.coerceAtLeast(0), player.currentPosition.coerceAtLeast(0), player.isPlaying, player.playbackParameters.speed,
             (sleepTimer as? SleepTimer.Countdown)?.remainingMs(SystemClock.elapsedRealtime()) ?: 0, sleepTimer, playbackError,
-            if (casting) CastContext.getSharedInstance(this).sessionManager.currentCastSession?.castDevice?.friendlyName ?: "Cast device" else null)
+            if (casting) CastContext.getSharedInstance(this).sessionManager.currentCastSession?.castDevice?.friendlyName ?: "Cast device" else null,
+            showPause = !Util.shouldShowPlayButton(player))
             .withCastLoadingFallback(mutableState.value, player.currentMediaItem?.mediaMetadata?.extras?.getString("bookId") != null)
         currentBookId = next.bookId
         mutableState.value = next
@@ -373,7 +379,7 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            "dev.hearth.TOGGLE" -> if (player.isPlaying) player.pause() else session.player.play()
+            "dev.hearth.TOGGLE" -> if (Util.shouldShowPlayButton(player)) session.player.play() else player.pause()
             "dev.hearth.BACK" -> skip(-10_000)
             "dev.hearth.FORWARD" -> skip(30_000)
         }

@@ -20,8 +20,8 @@ data class Book(val id: String, val title: String, val author: String, val track
 data class BookChapter(val title: String, val trackIndex: Int, val startMs: Long, val endMs: Long) {
     val durationMs: Long get() = endMs - startMs
 }
-data class Mark(val id: String, val trackUri: String, val positionMs: Long, val note: String, val created: Long)
-data class BookmarkTarget(val bookId: String, val trackUri: String, val positionMs: Long)
+data class Mark(val id: String, val trackUri: String, val positionMs: Long, val note: String, val created: Long) : java.io.Serializable
+internal data class DeletedBookmark(val bookId: String, val index: Int, val mark: Mark) : java.io.Serializable
 data class CharacterNote(val id: String, val name: String, val note: String)
 data class BookProgress(
     val trackUri: String = "", val positionMs: Long = 0, val status: String = "New",
@@ -30,7 +30,7 @@ data class BookProgress(
     val lastPlayed: Long = 0, val listenedMs: Long = 0,
 )
 data class LibraryState(val books: List<Book> = emptyList(), val scanning: Boolean = false, val error: String? = null, val scannedAt: Long = 0, val fetchingCovers: Set<String> = emptySet())
-data class PlaybackState(val bookId: String = "", val trackIndex: Int = 0, val positionMs: Long = 0, val playing: Boolean = false, val speed: Float = 1f, val sleepRemainingMs: Long = 0, val sleepTimer: SleepTimer = SleepTimer.Off, val error: String? = null, val castDevice: String? = null)
+data class PlaybackState(val bookId: String = "", val trackIndex: Int = 0, val positionMs: Long = 0, val playing: Boolean = false, val speed: Float = 1f, val sleepRemainingMs: Long = 0, val sleepTimer: SleepTimer = SleepTimer.Off, val error: String? = null, val castDevice: String? = null, val showPause: Boolean = playing)
 
 internal fun PlaybackState.withCastLoadingFallback(previous: PlaybackState, hasMediaItem: Boolean): PlaybackState {
     if (castDevice == null || hasMediaItem || previous.bookId.isEmpty() ||

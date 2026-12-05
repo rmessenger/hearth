@@ -82,7 +82,26 @@ class LibraryRepository(private val context: Context) {
         preferences.edit().putString("progress:$id", encodeProgress(updated).toString()).apply()
     }
     fun bookmark(bookId: String, trackUri: String, position: Long, note: String) {
+        if (getProgress(bookId).bookmarks.any { it.trackUri == trackUri && it.positionMs == position }) return
         updateProgress(bookId) { it.copy(bookmarks = it.bookmarks + Mark(UUID.randomUUID().toString(), trackUri, position, note, System.currentTimeMillis())) }
+    }
+    internal fun deleteBookmark(bookId: String, mark: Mark): DeletedBookmark? {
+        val index = getProgress(bookId).bookmarks.indexOfFirst { it.id == mark.id }
+        if (index < 0) return null
+        updateProgress(bookId) { p -> p.copy(bookmarks = p.bookmarks.filterNot { it.id == mark.id }) }
+        return DeletedBookmark(bookId, index, mark)
+    }
+    internal fun restoreBookmarks(deletions: List<DeletedBookmark>) {
+        deletions.groupBy { it.bookId }.forEach { (bookId, removed) ->
+            updateProgress(bookId) { progress ->
+                val marks = progress.bookmarks.toMutableList()
+                // Undo in reverse so each index refers to the list it was removed from.
+                for (entry in removed.asReversed()) {
+                    if (marks.none { it.id == entry.mark.id }) marks.add(entry.index.coerceAtMost(marks.size), entry.mark)
+                }
+                progress.copy(bookmarks = marks)
+            }
+        }
     }
     fun history(bookId: String, trackUri: String, position: Long, reason: String) {
         if (bookId.isEmpty() || trackUri.isEmpty()) return
@@ -367,12 +386,17 @@ class LibraryRepository(private val context: Context) {
         }
         fun encodeProgress(value: BookProgress): JSONObject = JSONObject().put("track", value.trackUri).put("position", value.positionMs)
             .put("status", value.status).put("speed", value.speed).put("lastPlayed", value.lastPlayed).put("listened", value.listenedMs)
-            .put("bookmarks", marksJson(value.bookmarks)).put("history", marksJson(value.history))
+            .put("bookmarkNamesVersion", 1).put("bookmarks", marksJson(value.bookmarks)).put("history", marksJson(value.history))
             .put("characters", JSONArray().apply { value.characters.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("note", it.note)) } })
         fun decodeProgress(value: JSONObject): BookProgress {
             val characters = value.optJSONArray("characters") ?: JSONArray()
+            val stored = readMarks(value.optJSONArray("bookmarks"))
+            // Earlier versions used the literal "Bookmark" as the unnamed placeholder.
+            val bookmarks = if (value.has("bookmarkNamesVersion")) stored else stored.map {
+                if (it.note == "Bookmark") it.copy(note = "") else it
+            }
             return BookProgress(value.optString("track"), value.optLong("position"), value.optString("status", "New"), value.optDouble("speed", 1.0).toFloat(),
-                readMarks(value.optJSONArray("bookmarks")), readMarks(value.optJSONArray("history")),
+                bookmarks, readMarks(value.optJSONArray("history")),
                 (0 until characters.length()).map { i -> characters.getJSONObject(i).let { CharacterNote(it.getString("id"), it.getString("name"), it.getString("note")) } },
                 value.optLong("lastPlayed"), value.optLong("listened"))
         }

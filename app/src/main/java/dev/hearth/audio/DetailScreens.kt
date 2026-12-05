@@ -14,8 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun SettingsScreen(repo: LibraryRepository, theme: String, setTheme: (String) -> Unit, folder: () -> Unit, effects: () -> Unit, statistics: () -> Unit) {
@@ -54,27 +52,13 @@ fun SettingsScreen(repo: LibraryRepository, theme: String, setTheme: (String) ->
 }
 
 @Composable
-fun NotesScreen(screen: String, book: Book, progress: BookProgress, repo: LibraryRepository, seek: (Int, Long) -> Unit, dialog: (String) -> Unit) {
+fun CharactersScreen(book: Book, progress: BookProgress, repo: LibraryRepository, addCharacter: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text(book.title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif) }
-        when (screen) {
-            "Characters" -> {
-                item { Button(onClick = { dialog("Add character") }) { Icon(Icons.Rounded.Add, null); Text("Add character") } }
-                if (progress.characters.isEmpty()) item { Text("Keep track of the people in your story. Add a name and a short note.") }
-                items(progress.characters, key = { it.id }) { character ->
-                    ListItem(headlineContent = { Text(character.name) }, supportingContent = { Text(character.note) }, trailingContent = { IconButton(onClick = { repo.updateProgress(book.id) { it.copy(characters = it.characters.filterNot { note -> note.id == character.id }) } }) { Icon(Icons.Rounded.DeleteOutline, "Remove ${character.name}") } })
-                }
-            }
-            "History" -> {
-                val marks = progress.history
-                if (marks.isEmpty()) item { Text("Previous positions will appear here when you open a book or seek.") }
-                items(marks, key = { it.id }) { mark ->
-                    val index = book.tracks.indexOfFirst { it.uri == mark.trackUri }
-                    ListItem(headlineContent = { Text(mark.note) }, supportingContent = {
-                        Text("${if (index < 0) "File unavailable" else "File ${index + 1}"} · ${BookMath.time(mark.positionMs)}\n${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(mark.created))}")
-                    }, leadingContent = { IconButton(onClick = { seek(index, mark.positionMs) }, enabled = index >= 0) { Icon(Icons.Rounded.PlayArrow, "Go to ${mark.note}") } })
-                }
-            }
+        item { Button(onClick = addCharacter) { Icon(Icons.Rounded.Add, null); Text("Add character") } }
+        if (progress.characters.isEmpty()) item { Text("Keep track of the people in your story. Add a name and a short note.") }
+        items(progress.characters, key = { it.id }) { character ->
+            ListItem(headlineContent = { Text(character.name) }, supportingContent = { Text(character.note) }, trailingContent = { IconButton(onClick = { repo.updateProgress(book.id) { it.copy(characters = it.characters.filterNot { note -> note.id == character.id }) } }) { Icon(Icons.Rounded.DeleteOutline, "Remove ${character.name}") } })
         }
     }
 }

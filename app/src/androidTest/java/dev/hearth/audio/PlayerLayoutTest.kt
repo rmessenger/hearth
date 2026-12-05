@@ -61,8 +61,8 @@ class PlayerLayoutTest {
             device.waitForIdle()
             device.takeScreenshot(File(instrumentation.targetContext.getExternalFilesDir(null), "player-$width-$height-$fontScale.png"))
             val controls = listOf("Play", "Restart chapter", "Next chapter", "Back 10 seconds", "Forward 30 seconds",
-                "Playback speed, 1×", "Bookmarks", "Chapters", "Chapter progress", "More playback options")
-            (controls + listOf("Sleep timer").filterNot { browsing }).forEach { name ->
+                "Playback speed, 1×", "Bookmarks", "Chapters", "Chapter progress", "Characters")
+            (controls + listOf("Sleep timer", "Sound").filterNot { browsing }).forEach { name ->
                 val control = device.wait(Until.findObject(By.desc(name)), 3000)
                 assertNotNull("Missing $name at $width × $height / $fontScale", control)
                 val target = generateSequence(control) { it.parent }.firstOrNull { it.isClickable } ?: control
@@ -71,12 +71,9 @@ class PlayerLayoutTest {
                 assertTrue("Undersized $name: $bounds", bounds.width() >= 40 && bounds.height() >= 40)
             }
             assertFalse(device.hasObject(By.pkg(instrumentation.targetContext.packageName).scrollable(true)))
-            device.findObject(By.desc("More playback options")).click()
-            assertTrue(device.wait(Until.hasObject(By.text("History")), 3000))
-            assertFalse(device.hasObject(By.text("Bookmarks")))
-            assertTrue(device.hasObject(By.text("Characters")))
-            assertEquals(!browsing, device.hasObject(By.text("Sound")))
-            device.pressBack()
+            assertFalse(device.hasObject(By.desc("More playback options")))
+            assertEquals(!browsing, device.hasObject(By.desc("Sound")))
+            assertEquals(!browsing, device.hasObject(By.desc("Sleep timer")))
         }
     }
 }

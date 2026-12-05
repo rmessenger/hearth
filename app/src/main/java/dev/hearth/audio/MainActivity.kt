@@ -208,7 +208,7 @@ fun Hearth(repo: LibraryRepository) {
                 if (returnBookId.isNotEmpty()) selectedId = returnBookId
                 returnScreen = "Library"
                 returnBookId = ""
-            } else navigate(if (screen in listOf("Bookmarks", "Characters", "History", "Chapters")) "Player" else "Library")
+            } else navigate(if (screen in listOf("Bookmarks", "Characters", "Chapters")) "Player" else "Library")
         }
         LaunchedEffect(screen) {
             // Restore former full-screen lists as sheets after an app update.
@@ -253,7 +253,7 @@ fun Hearth(repo: LibraryRepository) {
         }
         BackHandler(screen == "Library" && searching) { closeSearch() }
         BackHandler(screen != "Library") { back() }
-        val page = BookPage(screen, if (screen in listOf("Player", "Bookmarks", "Characters", "History", "Chapters")) selectedId else null)
+        val page = BookPage(screen, if (screen in listOf("Player", "Bookmarks", "Characters", "Chapters")) selectedId else null)
         var miniPlayerHeight by remember { mutableIntStateOf(0) }
         BookNavigation(page, flight, miniPlayerHeight) { visiblePage, headerOverlay, barOverlay ->
             val libraryHeader = if (visiblePage.screen == "Library") {
@@ -341,8 +341,7 @@ fun Hearth(repo: LibraryRepository) {
                             else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { navigate("Library") })
                         "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { navigate("Listening statistics") })
                         "Listening statistics" -> StatisticsScreen(library.books, progress)
-                        "History", "Characters" -> if (pageBook != null) NotesScreen(pageScreen, pageBook, pageProgress, repo,
-                            { index, position -> seekViewedBook(index, position); navigate("Player") }, { dialog = it })
+                        "Characters" -> if (pageBook != null) CharactersScreen(pageBook, pageProgress, repo) { dialog = "Add character" }
                     }
                 }
             }
@@ -757,7 +756,6 @@ private fun PlayerBookHeader(book: Book, source: CoverSource, modifier: Modifier
 
 @Composable
 private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boolean, browsing: Boolean, action: (String) -> Unit) {
-    var more by remember { mutableStateOf(false) }
     val speed = state.speed.toString().removeSuffix(".0") + "×"
     val timerRunning = state.sleepTimer is SleepTimer.Chapter || state.sleepTimer is SleepTimer.Countdown
     val timer = when {
@@ -770,34 +768,29 @@ private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boole
 
     Column(Modifier.fillMaxWidth().padding(bottom = if (compact) 4.dp else 12.dp)) {
         if (!singleRow) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly) {
                 PlayerSetting("$speed speed", "Playback speed, $speed", Icons.Rounded.Speed,
                     { action("Speed") }, Modifier.weight(1f, fill = false))
-                if (!browsing) PlayerSetting(timer, timerDescription, Icons.Rounded.Bedtime,
-                    { action("Sleep timer") }, Modifier.weight(1f, fill = false), timerColor)
+                if (!browsing) {
+                    PlayerSetting(timer, timerDescription, Icons.Rounded.Bedtime,
+                        { action("Sleep timer") }, Modifier.weight(1.2f, fill = false), timerColor)
+                    PlayerSetting("Sound", "Sound", Icons.Rounded.Tune, { action("Sound") }, Modifier.weight(1f, fill = false))
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = if (singleRow) 0.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (singleRow) {
                 PlayerTool(speed, "Playback speed, $speed", Icons.Rounded.Speed, { action("Speed") }, Modifier.weight(1f))
-                if (!browsing) PlayerTool(timer, timerDescription, Icons.Rounded.Bedtime, { action("Sleep timer") },
-                    Modifier.weight(1f), timerColor)
+                if (!browsing) {
+                    PlayerTool(timer, timerDescription, Icons.Rounded.Bedtime, { action("Sleep timer") }, Modifier.weight(1f), timerColor)
+                    PlayerTool("Sound", "Sound", Icons.Rounded.Tune, { action("Sound") }, Modifier.weight(1f))
+                }
             }
             PlayerTool("Bookmarks", "Bookmarks", Icons.Rounded.Bookmarks, { action("Bookmarks") }, Modifier.weight(1f))
             PlayerTool("Chapters", "Chapters", Icons.AutoMirrored.Rounded.QueueMusic, { action("Chapters") }, Modifier.weight(1f))
-            Box(Modifier.weight(1f)) {
-                PlayerTool("More", "More playback options", Icons.Rounded.MoreHoriz, { more = true }, Modifier.fillMaxWidth())
-                DropdownMenu(more, { more = false }) {
-                    if (!browsing) {
-                        DropdownMenuItem(text = { Text("Sound") }, onClick = { more = false; action("Sound") })
-                        HorizontalDivider()
-                    }
-                    listOf("History", "Characters").forEach { name ->
-                        DropdownMenuItem(text = { Text(name) }, onClick = { more = false; action(name) })
-                    }
-                }
-            }
+            PlayerTool("Characters", "Characters", Icons.Rounded.People, { action("Characters") }, Modifier.weight(1f))
         }
     }
 }
@@ -806,10 +799,10 @@ private fun PlayerTools(state: PlaybackState, compact: Boolean, singleRow: Boole
 private fun PlayerSetting(label: String, description: String, icon: ImageVector, action: () -> Unit, modifier: Modifier,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     TextButton(onClick = action, modifier = modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
-        colors = ButtonDefaults.textButtonColors(contentColor = color), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
-        Icon(icon, null, Modifier.size(18.dp))
+        colors = ButtonDefaults.textButtonColors(contentColor = color), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+        Icon(icon, null, Modifier.size(22.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, Modifier.clearAndSetSemantics {}, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

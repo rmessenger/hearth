@@ -267,6 +267,33 @@ class PlaybackIntegrationTest {
         assertTrue(repo.getProgress(book.id).bookmarks.isEmpty())
         assertTrue(device.wait(Until.hasObject(By.text("No saved bookmarks yet.")), 15_000))
     }
+    @Test fun soundDrawerKeepsPresetAndBoostWhenReopened() = runBlocking {
+        val preferences = repo.preferences
+        val previousPreset = preferences.getInt("equalizer", 0)
+        val previousBoost = preferences.getInt("boost", 0)
+        try {
+            onMain { preferences.edit().putInt("equalizer", 1).putInt("boost", 3).apply() }
+            openBook()
+            device.wait(Until.findObject(By.text(name)), 5000).click()
+            clickPlayerControl("Sound")
+            assertTrue(device.wait(Until.hasObject(By.text("+3 dB")), 5000))
+            device.findObject(By.text("Warm bass")).click()
+            val slider = device.findObject(By.desc("Adjust volume boost")).visibleBounds
+            device.swipe(slider.left + slider.width() / 3, slider.centerY(),
+                slider.left + slider.width() * 2 / 3, slider.centerY(), 12)
+            device.waitForIdle()
+            assertEquals(2, preferences.getInt("equalizer", -1))
+            val adjusted = preferences.getInt("boost", -1)
+            assertTrue(adjusted in 5..7)
+            device.pressBack()
+            clickPlayerControl("Sound")
+            assertTrue(device.wait(Until.hasObject(By.text("Applies to all books on this phone")), 5000))
+            assertTrue(device.hasObject(By.text("+$adjusted dB")))
+        } finally {
+            onMain { preferences.edit().putInt("equalizer", previousPreset).putInt("boost", previousBoost).apply() }
+            command(PlaybackService.EFFECTS, Bundle.EMPTY)
+        }
+    }
     @Test fun castListEditsExistingNotesAndUndoesDeletionAfterDismiss() = runBlocking {
         val original = CharacterNote("existing-id", "Mara", "Keeper")
         onMain { repo.updateProgress(book.id) { it.copy(characters = listOf(original)) } }

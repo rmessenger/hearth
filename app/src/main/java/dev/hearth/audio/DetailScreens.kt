@@ -62,16 +62,3 @@ fun StatisticsScreen(books: List<Book>, progress: Map<String, BookProgress>) {
         }
     }
 }
-
-@Composable
-fun SoundDialog(repo: LibraryRepository, change: () -> Unit, dismiss: () -> Unit) {
-    var preset by remember { mutableIntStateOf(repo.preferences.getInt("equalizer", 0)) }
-    var boost by remember { mutableIntStateOf(repo.preferences.getInt("boost", 0)) }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Sound") }, text = { Column {
-        Text("Equalizer", fontWeight = FontWeight.SemiBold)
-        listOf("Flat", "Clear voice", "Warm bass").forEachIndexed { index, name -> FilterChip(preset == index, { preset = index; repo.preferences.edit().putInt("equalizer", index).apply(); change() }, { Text(name) }) }
-        Text("Volume boost: +$boost dB", Modifier.padding(top = 16.dp))
-        Slider(boost.toFloat(), { boost = it.toInt() }, valueRange = 0f..9f, steps = 8, onValueChangeFinished = { repo.preferences.edit().putInt("boost", boost).apply(); change() })
-        Text("High boost can distort loud recordings.", style = MaterialTheme.typography.bodySmall)
-    } }, confirmButton = { TextButton(onClick = dismiss) { Text("Done") } })
-}

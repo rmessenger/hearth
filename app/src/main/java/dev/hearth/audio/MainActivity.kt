@@ -377,7 +377,8 @@ fun Hearth(repo: LibraryRepository) {
                     },
                     turnOff = { command(PlaybackService.SLEEP); dialog = null },
                     dismiss = { dialog = null })
-                "Sound" -> if (playback.castDevice != null) AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Sound while casting") }, text = { Text("Equalizer, volume boost, and skip silence apply only to playback on your phone. Use your Cast device’s volume controls while casting.") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } }) else SoundDialog(repo, { command(PlaybackService.EFFECTS) }, { dialog = null })
+                "Sound" -> SoundSheet(repo, casting = playback.castDevice != null,
+                    change = { command(PlaybackService.EFFECTS) }, dismiss = { dialog = null })
                 "Bookmarks", "Add bookmark" -> if (book != null) key(book.id) {
                     BookmarksSheet(book, viewedPlayback, viewedProgress.bookmarks, repo,
                         snackbar = snackbar.currentSnackbarData, snackbarBounds = snackbarBounds, remove = { mark ->

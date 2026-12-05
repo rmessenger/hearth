@@ -103,6 +103,32 @@ class LibraryRepository(private val context: Context) {
             }
         }
     }
+    internal fun saveCharacter(bookId: String, id: String?, name: String, note: String) {
+        if (name.isBlank()) return
+        val character = CharacterNote(id ?: UUID.randomUUID().toString(), name.trim(), note.trim())
+        updateProgress(bookId) { progress ->
+            progress.copy(characters = if (id == null) progress.characters + character else
+                progress.characters.map { if (it.id == id) character else it })
+        }
+    }
+    internal fun deleteCharacter(bookId: String, id: String): DeletedCharacter? {
+        val characters = getProgress(bookId).characters
+        val index = characters.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        updateProgress(bookId) { it.copy(characters = it.characters.filterNot { character -> character.id == id }) }
+        return DeletedCharacter(bookId, index, characters[index])
+    }
+    internal fun restoreCharacters(deletions: List<DeletedCharacter>) {
+        deletions.groupBy { it.bookId }.forEach { (bookId, removed) ->
+            updateProgress(bookId) { progress ->
+                val characters = progress.characters.toMutableList()
+                for (entry in removed.asReversed()) {
+                    if (characters.none { it.id == entry.character.id }) characters.add(entry.index.coerceAtMost(characters.size), entry.character)
+                }
+                progress.copy(characters = characters)
+            }
+        }
+    }
     fun history(bookId: String, trackUri: String, position: Long, reason: String) {
         if (bookId.isEmpty() || trackUri.isEmpty()) return
         updateProgress(bookId) { it.copy(history = (listOf(Mark(UUID.randomUUID().toString(), trackUri, position, reason, System.currentTimeMillis())) + it.history).take(100)) }

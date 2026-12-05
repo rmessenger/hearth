@@ -22,7 +22,8 @@ data class BookChapter(val title: String, val trackIndex: Int, val startMs: Long
 }
 data class Mark(val id: String, val trackUri: String, val positionMs: Long, val note: String, val created: Long) : java.io.Serializable
 internal data class DeletedBookmark(val bookId: String, val index: Int, val mark: Mark) : java.io.Serializable
-data class CharacterNote(val id: String, val name: String, val note: String)
+data class CharacterNote(val id: String, val name: String, val note: String) : java.io.Serializable
+internal data class DeletedCharacter(val bookId: String, val index: Int, val character: CharacterNote) : java.io.Serializable
 data class BookProgress(
     val trackUri: String = "", val positionMs: Long = 0, val status: String = "New",
     val speed: Float = 1f, val bookmarks: List<Mark> = emptyList(),

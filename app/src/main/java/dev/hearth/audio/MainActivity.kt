@@ -90,7 +90,6 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
-import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
     private val repo get() = (application as HearthApp).library
@@ -159,6 +158,17 @@ fun Hearth(repo: LibraryRepository) {
                 if (deletedBookmarks === batch) deletedBookmarks = arrayListOf()
             }
         }
+        var deletedCharacters by rememberSaveable { mutableStateOf(arrayListOf<DeletedCharacter>()) }
+        LaunchedEffect(deletedCharacters) {
+            val batch = deletedCharacters
+            if (batch.isNotEmpty()) {
+                val message = if (batch.size == 1) "Character deleted" else "${batch.size} characters deleted"
+                if (snackbar.showSnackbar(message, actionLabel = "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                    repo.restoreCharacters(batch)
+                }
+                if (deletedCharacters === batch) deletedCharacters = arrayListOf()
+            }
+        }
         val scope = rememberCoroutineScope()
         DisposableEffect(context) {
             val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
@@ -212,8 +222,8 @@ fun Hearth(repo: LibraryRepository) {
         }
         LaunchedEffect(screen) {
             // Restore former full-screen lists as sheets after an app update.
-            if (screen == "Chapters" || screen == "Bookmarks") {
-                dialog = screen
+            if (screen in listOf("Chapters", "Bookmarks", "Characters")) {
+                if (dialog != "Add character") dialog = screen
                 navigate("Player")
             }
         }
@@ -336,12 +346,11 @@ fun Hearth(repo: LibraryRepository) {
                                 else seekViewedBook(BookMath.absolute(pageBook, pageProgress.trackUri, pagePlayback.positionMs) + delta)
                             },
                             seek = { seekViewedBook(it) },
-                            action = { name -> when (name) { "Speed", "Sleep timer", "Bookmarks", "Sound", "Chapters" -> dialog = name; else -> navigate(name) } },
+                            action = { dialog = it },
                             browsing = !pageActive, fetchingCover = pageBook.id in library.fetchingCovers)
                             else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { navigate("Library") })
                         "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { navigate("Listening statistics") })
                         "Listening statistics" -> StatisticsScreen(library.books, progress)
-                        "Characters" -> if (pageBook != null) CharactersScreen(pageBook, pageProgress, repo) { dialog = "Add character" }
                     }
                 }
             }
@@ -375,10 +384,12 @@ fun Hearth(repo: LibraryRepository) {
                             repo.deleteBookmark(book.id, mark)?.let { deletedBookmarks = ArrayList(deletedBookmarks + it) }
                         }, seek = ::seekViewedBook, dismiss = { dialog = null })
                 }
-                "Add character" -> CharacterDialog({ name, note ->
-                    if (book != null) repo.updateProgress(book.id) { it.copy(characters = it.characters + CharacterNote(UUID.randomUUID().toString(), name, note)) }
-                    dialog = null
-                }, { dialog = null })
+                "Characters", "Add character" -> if (book != null) key(book.id) {
+                    CharactersSheet(book, viewedProgress.characters, startAdding = dialog == "Add character",
+                        save = { id, name, note -> repo.saveCharacter(book.id, id, name, note) },
+                        remove = { id -> repo.deleteCharacter(book.id, id)?.let { deletedCharacters = ArrayList(deletedCharacters + it) } },
+                        snackbar = snackbar.currentSnackbarData, snackbarBounds = snackbarBounds, dismiss = { dialog = null })
+                }
             }
         }
     }

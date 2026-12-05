@@ -3,8 +3,6 @@ package dev.hearth.audio
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -52,18 +50,6 @@ fun SettingsScreen(repo: LibraryRepository, theme: String, setTheme: (String) ->
 }
 
 @Composable
-fun CharactersScreen(book: Book, progress: BookProgress, repo: LibraryRepository, addCharacter: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Text(book.title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif) }
-        item { Button(onClick = addCharacter) { Icon(Icons.Rounded.Add, null); Text("Add character") } }
-        if (progress.characters.isEmpty()) item { Text("Keep track of the people in your story. Add a name and a short note.") }
-        items(progress.characters, key = { it.id }) { character ->
-            ListItem(headlineContent = { Text(character.name) }, supportingContent = { Text(character.note) }, trailingContent = { IconButton(onClick = { repo.updateProgress(book.id) { it.copy(characters = it.characters.filterNot { note -> note.id == character.id }) } }) { Icon(Icons.Rounded.DeleteOutline, "Remove ${character.name}") } })
-        }
-    }
-}
-
-@Composable
 fun StatisticsScreen(books: List<Book>, progress: Map<String, BookProgress>) {
     Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Text("Time well spent", style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
@@ -77,11 +63,6 @@ fun StatisticsScreen(books: List<Book>, progress: Map<String, BookProgress>) {
     }
 }
 
-@Composable
-fun CharacterDialog(save: (String, String) -> Unit, dismiss: () -> Unit) {
-    var name by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Add character") }, text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true); OutlinedTextField(note, { note = it }, label = { Text("Who are they?") }) } }, confirmButton = { TextButton(onClick = { save(name.trim(), note) }, enabled = name.isNotBlank()) { Text("Save") } }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
-}
 @Composable
 fun SoundDialog(repo: LibraryRepository, change: () -> Unit, dismiss: () -> Unit) {
     var preset by remember { mutableIntStateOf(repo.preferences.getInt("equalizer", 0)) }

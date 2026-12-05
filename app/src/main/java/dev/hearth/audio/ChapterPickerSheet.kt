@@ -22,14 +22,14 @@ internal fun ChapterPickerSheet(book: Book, playback: PlaybackState, seek: (Int,
     val currentIndex = BookMath.chapterIndex(book, playback.trackIndex, playback.positionMs)
     val colors = MaterialTheme.colorScheme
     val scroll = key(book.id) { rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex - 1).coerceAtLeast(0)) }
-    BookListSheet("Chapters", book.title, scroll, dismiss, seek) { select ->
+    BookListSheet("Chapters", book.title, scroll, dismiss) { closeAfter, _ ->
         items(book.chapters.size) { index ->
             val chapter = book.chapters[index]
             val current = index == currentIndex
             val foreground = if (current) colors.onSecondaryContainer else colors.onSurface
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                 .background(if (current) colors.secondaryContainer else colors.surface)
-                .clickable(role = Role.Button) { select(chapter.trackIndex, chapter.startMs) }
+                .clickable(role = Role.Button) { closeAfter { seek(chapter.trackIndex, chapter.startMs) } }
                 .semantics { selected = current; contentDescription = "Go to ${chapter.title}" }
                 .heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {

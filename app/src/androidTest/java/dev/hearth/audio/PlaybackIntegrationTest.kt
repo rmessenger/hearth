@@ -267,6 +267,38 @@ class PlaybackIntegrationTest {
         assertTrue(repo.getProgress(book.id).bookmarks.isEmpty())
         assertTrue(device.wait(Until.hasObject(By.text("No saved bookmarks yet.")), 15_000))
     }
+    @Test fun castListEditsExistingNotesAndUndoesDeletionAfterDismiss() = runBlocking {
+        val original = CharacterNote("existing-id", "Mara", "Keeper")
+        onMain { repo.updateProgress(book.id) { it.copy(characters = listOf(original)) } }
+        device.wait(Until.findObject(By.text(name)), 5000).click()
+        clickPlayerControl("Characters")
+        assertTrue(device.wait(Until.hasObject(By.text("Keeper")), 5000))
+        device.findObject(By.text("Add character")).click()
+        val fields = By.clazz("android.widget.EditText")
+        device.wait(Until.findObject(fields), 5000).text = "Ivo"
+        device.wait(Until.findObject(By.text("Save")), 5000).click()
+        device.wait(Until.findObject(By.desc("Edit Mara")), 5000).click()
+        val editor = device.wait(Until.findObjects(fields), 5000)
+        editor.first().text = "Mara Venn"
+        editor.last().text = "North light keeper"
+        device.findObject(By.text("Save")).click()
+        val edited = original.copy(name = "Mara Venn", note = "North light keeper")
+        assertTrue(device.wait(Until.hasObject(By.text(edited.note)), 5000))
+        val saved = repo.getProgress(book.id).characters
+        assertEquals(edited, saved.first())
+        assertEquals("Ivo", saved.last().name)
+        assertEquals("", saved.last().note)
+        device.findObject(By.desc("Edit Mara Venn")).click()
+        device.wait(Until.findObject(By.desc("Delete character")), 5000).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Character deleted")), 5000))
+        device.pressBack()
+        device.wait(Until.findObject(By.text("Undo")), 5000).click()
+        withTimeout(5000) { repo.progress.first { it[book.id]?.characters == saved } }
+        clickPlayerControl("Characters")
+        assertTrue(device.wait(Until.hasObject(By.text(edited.note)), 5000))
+        val persisted = repo.preferences.getString("progress:${book.id}", null)!!
+        assertEquals(saved, LibraryRepository.decodeProgress(org.json.JSONObject(persisted)).characters)
+    }
     @Test fun renameAnOlderBookmarkOrClearItsNameWithoutSeeking() = runBlocking {
         openBook()
         val original = onMain {

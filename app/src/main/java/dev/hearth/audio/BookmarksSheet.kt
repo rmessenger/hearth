@@ -19,14 +19,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
-import kotlin.math.roundToInt
 
 @Composable
 internal fun BookmarksSheet(book: Book, playback: PlaybackState, bookmarks: List<Mark>, repo: LibraryRepository,
@@ -40,15 +33,7 @@ internal fun BookmarksSheet(book: Book, playback: PlaybackState, bookmarks: List
     val tracks = remember(book.tracks) { book.tracks.mapIndexed { index, track -> track.uri to index }.toMap() }
     val currentTrack = tracks[trackUri]
     val scroll = rememberLazyListState()
-    val density = LocalDensity.current
-    var listHeight by remember { mutableStateOf<Dp?>(null) }
-    var listBottom by remember { mutableIntStateOf(0) }
-    val clearance = if (snackbar == null || snackbarBounds.isEmpty) 0.dp
-        else with(density) { (listBottom - snackbarBounds.top).coerceAtLeast(0).toDp() }
-    val viewport = Modifier.onGloballyPositioned { listBottom = it.positionInWindow().y.roundToInt() + it.size.height }
-        .then(listHeight?.let { Modifier.height(it) } ?: Modifier)
-    BookListSheet("Bookmarks", book.title, scroll, dismiss, seek, listModifier = viewport, bottomClearance = clearance,
-        overlay = { if (snackbar != null && !snackbarBounds.isEmpty) BookmarkUndoOverlay(snackbar, snackbarBounds) }) { select ->
+    BookListSheet("Bookmarks", book.title, scroll, dismiss, snackbar, snackbarBounds) { closeAfter, keepHeight ->
         if (currentTrack != null) item {
             val chapter = BookMath.chapterIndex(book, currentTrack, position)
             val time = BookMath.time(position - book.chapters[chapter].startMs)
@@ -91,7 +76,7 @@ internal fun BookmarksSheet(book: Book, playback: PlaybackState, bookmarks: List
                 })
             } else Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clickable(enabled = index != null, role = Role.Button, onClickLabel = "Go to bookmark") {
-                    if (index != null) select(index, mark.positionMs)
+                    if (index != null) closeAfter { seek(index, mark.positionMs) }
                 }.heightIn(min = 56.dp).padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Rounded.BookmarkBorder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -106,7 +91,7 @@ internal fun BookmarksSheet(book: Book, playback: PlaybackState, bookmarks: List
                     Icon(Icons.Rounded.Edit, label, Modifier.size(20.dp))
                 }
                 IconButton(onClick = {
-                    listHeight = with(density) { scroll.layoutInfo.viewportSize.height.toDp() }
+                    keepHeight()
                     remove(mark)
                 }) {
                     Icon(Icons.Rounded.DeleteOutline, "Remove ${mark.note.ifBlank { location }}", Modifier.size(20.dp))
@@ -131,19 +116,4 @@ private fun BookmarkNameEditor(location: String, name: String, change: (String) 
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-}
-
-@Composable
-private fun BookmarkUndoOverlay(snackbar: SnackbarData, bounds: IntRect) {
-    // The modal sheet owns a separate window. The player hosts the timer and action,
-    // and the sheet presents that same action at the same screen coordinates.
-    val anchor = remember(bounds) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
-                layoutDirection: LayoutDirection, popupContentSize: IntSize) = bounds.topLeft
-        }
-    }
-    Popup(popupPositionProvider = anchor, properties = PopupProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
-        Box(Modifier.width(with(LocalDensity.current) { bounds.width.toDp() })) { Snackbar(snackbar) }
-    }
 }

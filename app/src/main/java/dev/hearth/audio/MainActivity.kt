@@ -196,6 +196,13 @@ fun Hearth(repo: LibraryRepository) {
                 returnBookId = ""
             } else navigate(if (screen in listOf("Bookmarks", "Characters", "History", "Chapters")) "Player" else "Library")
         }
+        LaunchedEffect(screen) {
+            // Restore the former Chapters destination as a sheet after an app update.
+            if (screen == "Chapters") {
+                navigate("Player")
+                dialog = "Chapters"
+            }
+        }
         fun seekViewedBook(index: Int, position: Long) {
             val book = selectedBook ?: return
             val track = book.tracks.getOrNull(index) ?: return
@@ -319,12 +326,12 @@ fun Hearth(repo: LibraryRepository) {
                                 else seekViewedBook(BookMath.absolute(pageBook, pageProgress.trackUri, pagePlayback.positionMs) + delta)
                             },
                             seek = { seekViewedBook(it) },
-                            action = { name -> when (name) { "Speed", "Sleep timer", "Add bookmark", "Sound" -> showDialog(name); else -> navigate(name) } },
+                            action = { name -> when (name) { "Speed", "Sleep timer", "Add bookmark", "Sound", "Chapters" -> showDialog(name); else -> navigate(name) } },
                             browsing = !pageActive, fetchingCover = pageBook.id in library.fetchingCovers)
                             else EmptyState("Choose your next story", "Open an audiobook from your library to start listening.", "Open library", { navigate("Library") })
                         "Settings" -> SettingsScreen(repo, theme, { value -> theme = value; repo.preferences.edit().putString("theme", value).apply() }, { pickFolder.launch(repo.root) }, { command(PlaybackService.EFFECTS) }, { navigate("Listening statistics") })
                         "Listening statistics" -> StatisticsScreen(library.books, progress)
-                        "Bookmarks", "History", "Characters", "Chapters" -> if (pageBook != null) NotesScreen(pageScreen, pageBook, pageProgress, pagePlayback, repo,
+                        "Bookmarks", "History", "Characters" -> if (pageBook != null) NotesScreen(pageScreen, pageBook, pageProgress, repo,
                             { index, position -> seekViewedBook(index, position); navigate("Player") }, { showDialog(it) })
                     }
                 }
@@ -333,6 +340,12 @@ fun Hearth(repo: LibraryRepository) {
         if (dialog != null) {
             val book = selectedBook
             when (dialog) {
+                "Chapters" -> if (book != null) ChapterPickerSheet(book, viewedPlayback,
+                    choose = { chapter ->
+                        seekViewedBook(chapter.trackIndex, chapter.startMs)
+                        dialog = null
+                    },
+                    dismiss = { dialog = null })
                 "Speed" -> PlaybackSpeedSheet(viewedPlayback.speed, { speed ->
                     if (viewingActiveBook) controller?.setPlaybackSpeed(speed)
                     else book?.let { repo.updateProgress(it.id) { value -> value.copy(speed = speed) } }

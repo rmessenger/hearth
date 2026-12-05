@@ -189,7 +189,6 @@ class PlaybackIntegrationTest {
         openBook()
         onMain { controller.seekTo(0, 20_000); controller.play() }
         withTimeout(5000) { PlaybackService.state.first { it.bookId == book.id && it.playing } }
-        device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000).text = otherName
         device.wait(Until.findObject(By.text(otherName).clazz("android.widget.TextView")), 5000).click()
         assertTrue(device.wait(Until.hasObject(By.text("Book details")), 5000))
         assertTrue(device.hasObject(By.desc("Pause current book")))
@@ -197,9 +196,8 @@ class PlaybackIntegrationTest {
         device.findObject(By.text(name).clazz("android.widget.TextView")).click()
         assertTrue(device.wait(Until.hasObject(By.text("Now listening")), 5000))
         device.pressBack()
-        device.wait(Until.findObject(By.text(otherName).clazz("android.widget.TextView")), 5000).click()
         assertTrue(device.wait(Until.hasObject(By.text("Book details")), 5000))
-        device.wait(Until.findObject(By.text("1.0× speed")), 5000).click()
+        clickPlayerControl("Playback speed, 1×")
         device.wait(Until.findObject(By.text("1.5×")), 5000).click()
         device.findObject(By.text("Done")).click()
         assertEquals(1.5f, repo.getProgress(other.id).speed, 0.01f)
@@ -266,7 +264,7 @@ class PlaybackIntegrationTest {
         onMain { controller.setPlaybackSpeed(2f); controller.seekTo(0, 50_000) }
         assertTrue(device.wait(Until.hasObject(By.text("0:15 left in chapter")), 5000))
         clickPlayerControl("Chapters")
-        assertTrue(device.wait(Until.hasObject(By.textContains("Current chapter · 2 of 3")), 5000))
+        assertTrue(device.wait(Until.hasObject(By.text("Current chapter · 0:15 left")), 5000))
         val chapterRow = device.findObject(By.desc("Go to The Homecoming"))
         assertTrue(chapterRow.visibleBounds.width() > 200)
         device.click(chapterRow.visibleBounds.left + 20, chapterRow.visibleBounds.centerY())

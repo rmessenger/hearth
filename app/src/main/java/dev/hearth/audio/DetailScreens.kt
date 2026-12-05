@@ -1,15 +1,10 @@
 package dev.hearth.audio
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -59,19 +54,10 @@ fun SettingsScreen(repo: LibraryRepository, theme: String, setTheme: (String) ->
 }
 
 @Composable
-fun NotesScreen(screen: String, book: Book, progress: BookProgress, playback: PlaybackState, repo: LibraryRepository, seek: (Int, Long) -> Unit, dialog: (String) -> Unit) {
+fun NotesScreen(screen: String, book: Book, progress: BookProgress, repo: LibraryRepository, seek: (Int, Long) -> Unit, dialog: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text(book.title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif) }
         when (screen) {
-            "Chapters" -> items(book.chapters.size) { index ->
-                val chapter = book.chapters[index]
-                val current = index == BookMath.chapterIndex(book, playback.trackIndex, playback.positionMs)
-                ListItem(modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { seek(chapter.trackIndex, chapter.startMs) }
-                    .semantics { contentDescription = "Go to ${chapter.title}" }, headlineContent = { Text(chapter.title, fontWeight = if (current) FontWeight.Bold else FontWeight.Normal) },
-                    supportingContent = { Text("${if (current) "Current chapter · " else ""}${index + 1} of ${book.chapters.size} · ${BookMath.time(chapter.durationMs)}") },
-                    colors = ListItemDefaults.colors(containerColor = if (current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface),
-                    trailingContent = { Icon(Icons.AutoMirrored.Rounded.ArrowForward, null) })
-            }
             "Characters" -> {
                 item { Button(onClick = { dialog("Add character") }) { Icon(Icons.Rounded.Add, null); Text("Add character") } }
                 if (progress.characters.isEmpty()) item { Text("Keep track of the people in your story. Add a name and a short note.") }

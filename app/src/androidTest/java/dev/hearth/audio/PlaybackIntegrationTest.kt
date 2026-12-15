@@ -85,6 +85,56 @@ class PlaybackIntegrationTest {
         val refreshed = withTimeout(25_000) { repo.state.first { state -> state.books.none { it.id == book.id } } }
         assertFalse(refreshed.books.any { it.title == name })
     }
+    @Test fun deletingPlayingBookClearsPlayerAndPreservesOtherFilesAndNestedBooks() = runBlocking {
+        val nested = "$directory/Nested"
+        device.executeShellCommand("mkdir -p $nested")
+        device.executeShellCommand("touch $directory/notes.txt")
+        assertEquals("", device.executeShellCommand("cp /sdcard/hearth-test.mp3 $nested/story.mp3"))
+        assertEquals("", device.executeShellCommand("cp /sdcard/hearth-test-cover.jpg $nested/cover.jpg"))
+        openBook()
+        onMain {
+            repo.bookmark(book.id, book.tracks.first().uri, 0, "Start")
+            controller.play()
+        }
+        withTimeout(5000) { PlaybackService.state.first { it.playing } }
+        command(PlaybackService.SLEEP, Bundle().apply { putLong("minutes", 5) })
+        device.wait(Until.findObject(By.desc("Options for $name")), 5000).click()
+        device.wait(Until.findObject(By.text("Delete book")), 5000).click()
+        device.wait(Until.findObject(By.text("Cancel")), 5000).click()
+        assertTrue(PlaybackService.state.value.playing)
+        assertEquals("", device.executeShellCommand("test -f $directory/chapter2.mp3 || echo missing"))
+
+        device.wait(Until.findObject(By.textContains("1.0×")), 5000).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Now listening")), 5000))
+        device.wait(Until.findObject(By.desc("Options for $name")), 5000).click()
+        device.wait(Until.findObject(By.text("Delete book")), 5000).click()
+        device.wait(Until.findObject(By.text("Delete")), 5000).click()
+        assertTrue(device.wait(Until.hasObject(By.desc("Library options")), 5000))
+        assertEquals(setOf("Nested", "notes.txt"), device.executeShellCommand("ls $directory").trim().lines().toSet())
+        assertEquals(setOf("cover.jpg", "story.mp3"), device.executeShellCommand("ls $nested").trim().lines().toSet())
+        assertFalse(PlaybackService.state.value.playing)
+        assertTrue(PlaybackService.state.value.bookId.isEmpty())
+        assertEquals(SleepTimer.Off, PlaybackService.state.value.sleepTimer)
+        assertEquals(0, onMain { controller.mediaItemCount })
+        assertFalse(repo.preferences.contains("currentBook"))
+        assertFalse(repo.preferences.contains("progress:${book.id}"))
+        assertFalse(repo.progress.value.containsKey(book.id))
+        val refreshed = withTimeout(20_000) { repo.state.first { state -> state.books.any { it.title == "Nested" } } }
+        assertFalse(refreshed.books.any { it.id == book.id })
+        assertFalse(LibraryRepository(context).state.value.books.any { it.id == book.id })
+    }
+
+    @Test fun deletionRefusesToEraseChangedTracks() = runBlocking {
+        device.wait(Until.findObject(By.desc("Options for $name")), 5000).click()
+        device.wait(Until.findObject(By.text("Delete book")), 5000).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Delete book?")), 5000))
+        assertEquals("", device.executeShellCommand("cp /sdcard/hearth-test-chapters.m4b $directory/chapter2.mp3"))
+        device.findObject(By.text("Delete")).click()
+        assertTrue(device.wait(Until.hasObject(By.textContains("files changed")), 10_000))
+        assertEquals(setOf("chapter10.mp3", "chapter2.mp3", "cover.jpg"), device.executeShellCommand("ls $directory").trim().lines().toSet())
+        assertTrue(repo.state.value.books.any { it.id == book.id })
+    }
+
     @Test fun realPlaybackSurvivesHomeAndMediaButtonsAndRemembersSpeedAndPosition() = runBlocking {
         openBook()
         onMain { controller.setPlaybackSpeed(1.5f); controller.seekTo(0, 10_000); controller.play() }

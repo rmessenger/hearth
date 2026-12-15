@@ -207,6 +207,7 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
         (getSystemService(SENSOR_SERVICE) as SensorManager).let { sensors ->
             sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         }
+        repo.beforeBookDeletion = ::clearBook
         restoreLastBook()
         handler.post(ticker)
     }
@@ -219,7 +220,7 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
             when (customCommand.customAction) {
                 OPEN -> {
-                    val book = repo.state.value.books.firstOrNull { it.id == args.getString("book") }
+                    val book = repo.playableBooks.firstOrNull { it.id == args.getString("book") }
                         ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     openBook(book, args.getBoolean("play", false))
                 }
@@ -255,8 +256,8 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
         override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val requested = mediaItems.firstOrNull()
             val query = requested?.requestMetadata?.searchQuery.orEmpty()
-            val book = repo.state.value.books.firstOrNull { it.id == requested?.mediaId }
-                ?: repo.state.value.books.firstOrNull { query.isNotBlank() && (it.title.contains(query, true) || it.author.contains(query, true)) }
+            val book = repo.playableBooks.firstOrNull { it.id == requested?.mediaId }
+                ?: repo.playableBooks.firstOrNull { query.isNotBlank() && (it.title.contains(query, true) || it.author.contains(query, true)) }
                 ?: return Futures.immediateFailedFuture(IllegalArgumentException("Choose a book from the Hearth library"))
             save(); currentBookId = book.id
             repo.preferences.edit().putString("currentBook", book.id).apply()
@@ -265,7 +266,7 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items(book), book.tracks.indexOfFirst { it.uri == progress.trackUri }.coerceAtLeast(0), progress.positionMs))
         }
         override fun onPlaybackResumption(session: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            val book = repo.state.value.books.firstOrNull { it.id == repo.preferences.getString("currentBook", null) }
+            val book = repo.playableBooks.firstOrNull { it.id == repo.preferences.getString("currentBook", null) }
                 ?: return Futures.immediateFailedFuture(IllegalStateException("Choose an audiobook first"))
             currentBookId = book.id
             val progress = repo.getProgress(book.id)
@@ -277,8 +278,25 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
             .setTitle(book.title).setArtist(book.author.ifBlank { track.name }).setAlbumTitle(book.title).setSubtitle(track.name)
             .setArtworkUri(book.cover?.let(Uri::parse)).setExtras(Bundle().apply { putString("bookId", book.id); putLong("durationMs", track.durationMs) }).setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK).build()).build()
     }.also { castMedia.retain(it) }
+    private fun clearBook(bookId: String) {
+        if (currentBookId != bookId) return
+        sleepTimer = SleepTimer.Off
+        scheduleChapterStop()
+        applyTimerVolume(SystemClock.elapsedRealtime())
+        player.pause()
+        player.stop()
+        player.clearMediaItems()
+        castMedia.retain(emptyList())
+        currentBookId = ""
+        playbackError = null
+        listenedDeltaMs = 0
+        // An intentionally empty Cast queue must not restore the previous book.
+        mutableState.value = PlaybackState()
+        publish()
+    }
+
     private fun restoreLastBook() {
-        repo.state.value.books.firstOrNull { it.id == repo.preferences.getString("currentBook", null) }?.let { openBook(it, false) }
+        repo.playableBooks.firstOrNull { it.id == repo.preferences.getString("currentBook", null) }?.let { openBook(it, false) }
     }
     private fun openBook(book: Book, play: Boolean) {
         if (currentBookId == book.id && player.mediaItemCount > 0) { if (play) session.player.play(); return }
@@ -406,6 +424,7 @@ class PlaybackService : MediaLibraryService(), SensorEventListener {
     }
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     override fun onDestroy() {
+        repo.beforeBookDeletion = null
         save(); handler.removeCallbacksAndMessages(null)
         (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(this)
         equalizer?.release(); loudness?.release(); session.release(); player.release(); castMedia.stop()

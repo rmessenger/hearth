@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -30,6 +31,15 @@ class LibraryRepository(private val context: Context) {
     val preferences = context.getSharedPreferences("hearth", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val scanLock = Mutex()
+    private val mutableDeletion = MutableStateFlow<BookDeletion?>(null)
+    internal val deletion = mutableDeletion.asStateFlow()
+    internal var beforeBookDeletion: ((String) -> Unit)? = null
+    internal val playableBooks: List<Book>
+        get() {
+            val pending = deletion.value?.takeIf { it.running } ?: return state.value.books
+            return state.value.books.filterNot { it.id == pending.book.id }
+        }
+
     private val mutableLibrary = MutableStateFlow(LibraryState(books = decodeBooks(preferences.getString("catalog", "[]")!!)))
     val state = mutableLibrary.asStateFlow()
     private val mutableProgress = MutableStateFlow(readProgress())
@@ -55,7 +65,7 @@ class LibraryRepository(private val context: Context) {
         stopWatching()
         if (root != uri) {
             coverQueue.clear()
-            mutableLibrary.value = mutableLibrary.value.copy(fetchingCovers = emptySet())
+            mutableLibrary.value = mutableLibrary.value.copy(fetchingCovers = emptySet(), hasScanned = false)
         }
         preferences.edit().putString("root", uri.toString()).apply()
         startWatching()
@@ -137,7 +147,7 @@ class LibraryRepository(private val context: Context) {
         val rootUri = root ?: return
         if (!scanLock.tryLock()) return
         try {
-            mutableLibrary.value = mutableLibrary.value.copy(scanning = true)
+            if (!state.value.hasScanned) mutableLibrary.value = state.value.copy(scanning = true)
             val previous = mutableLibrary.value.books
             val checked = preferences.all.keys.mapNotNull { key ->
                 when {
@@ -174,7 +184,7 @@ class LibraryRepository(private val context: Context) {
                 preferences.edit().putString("catalog", encodeBooks(books).toString())
                     .putInt("metadataVersion", METADATA_VERSION).apply()
             }
-            mutableLibrary.value = latest.copy(books = books, scanning = false, error = null, scannedAt = System.currentTimeMillis())
+            mutableLibrary.value = latest.copy(books = books, scanning = false, error = null, hasScanned = true)
             queueCovers(rootUri, books.filter { !preferences.getBoolean("coverAttempted:${it.id}", false) })
         } catch (error: SecurityException) {
             mutableLibrary.value = mutableLibrary.value.copy(scanning = false, error = "Folder access expired. Choose your audiobook folder again in Settings.")
@@ -185,6 +195,78 @@ class LibraryRepository(private val context: Context) {
             scanLock.unlock()
         }
     }
+
+    internal fun deleteBook(book: Book) {
+        if (deletion.value != null) return
+        mutableDeletion.value = BookDeletion(book)
+        scope.launch {
+            val message = scanLock.withLock {
+                try {
+                    val files = withContext(Dispatchers.IO) { filesToDelete(book) }
+                    beforeBookDeletion?.invoke(book.id)
+                    withContext(Dispatchers.IO) {
+                        for (file in files) {
+                            if (!DocumentsContract.deleteDocument(context.contentResolver, file.uri)) {
+                                throw IOException("Storage provider refused deletion")
+                            }
+                        }
+                    }
+                    forgetBook(book.id)
+                    null
+                } catch (_: SecurityException) {
+                    "Couldn’t delete all files. Check folder access in Settings."
+                } catch (_: IOException) {
+                    "Couldn’t delete all files. Check the book’s folder and try again."
+                } catch (_: UnsupportedOperationException) {
+                    "This storage provider doesn’t support deleting files."
+                } catch (_: IllegalArgumentException) {
+                    "The book’s files changed. Check the library and try again."
+                }
+            }
+            if (message != null) scan()
+            mutableDeletion.value = BookDeletion(book, running = false, error = message)
+        }
+    }
+
+    internal fun dismissDeletion() {
+        if (deletion.value?.running == false) mutableDeletion.value = null
+    }
+
+    private fun filesToDelete(book: Book): List<Entry> {
+        val folder = Uri.parse(book.id)
+        val tree = root ?: throw IOException("Folder unavailable")
+        require(folder.authority == tree.authority && DocumentsContract.getTreeDocumentId(folder) == DocumentsContract.getTreeDocumentId(tree))
+        val files = children(folder)
+        val tracks = files.filter { it.isAudio }.associateBy { it.uri.toString() }
+        // A scan or a file replacement can happen while the confirmation is open.
+        require(book.tracks.isNotEmpty() && tracks.size == book.tracks.size)
+        for (track in book.tracks) {
+            val file = requireNotNull(tracks[track.uri])
+            require(file.name == track.name && file.size == track.size && file.modified == track.modified)
+        }
+        val cover = files.firstOrNull { it.uri.toString() == book.cover && it.isNamedCover }
+        // Leave the directory itself intact. Providers can recursively delete hidden or nested files.
+        val targets = listOfNotNull(cover) + tracks.values
+        if (targets.any { !it.canDelete }) throw UnsupportedOperationException()
+        return targets
+    }
+
+    private suspend fun forgetBook(id: String) {
+        coverQueue.remove(id)
+        val books = state.value.books.filterNot { it.id == id }
+        mutableLibrary.value = state.value.copy(books = books, fetchingCovers = coverQueue.keys.toSet())
+        mutableProgress.value = progress.value - id
+        val edit = preferences.edit().putString("catalog", encodeBooks(books).toString())
+            .remove("progress:$id").remove("coverAttempted:$id").remove("positionChecked:$id")
+        if (preferences.getString("currentBook", null) == id) edit.remove("currentBook")
+        edit.apply()
+        HearthWidget.updateAll(context)
+        withContext(Dispatchers.IO) {
+            AtomicFile(downloadedCoverFile(id)).delete()
+            embeddedCoverFile(id).delete()
+        }
+    }
+
     fun retryCover(book: Book) {
         val rootUri = root ?: return
         val current = state.value.books.firstOrNull { it.id == book.id } ?: return
@@ -204,7 +286,7 @@ class LibraryRepository(private val context: Context) {
                 val request = coverQueue.values.firstOrNull() ?: break
                 val book = bookFor(request)
                 if (book != null) {
-                    val artwork = withContext(Dispatchers.IO) { downloadCover(book) }
+                    val artwork = downloadCover(book, request)
                     if (bookFor(request) != null) {
                         val edit = preferences.edit().putBoolean("coverAttempted:${book.id}", true)
                         if (artwork != null) {
@@ -234,20 +316,29 @@ class LibraryRepository(private val context: Context) {
         return state.value.books.firstOrNull { it.id == request.bookId && it.cover == null }
     }
 
+    private fun embeddedCoverFile(id: String): File =
+        File(context.filesDir, "covers/${UUID.nameUUIDFromBytes(id.toByteArray())}.jpg")
+
     private fun downloadedCoverFile(id: String): File =
         File(downloadedCovers, "${UUID.nameUUIDFromBytes(id.toByteArray())}.jpg")
 
-    private suspend fun downloadCover(book: Book): Float? {
+    private suspend fun downloadCover(book: Book, request: CoverRequest): Float? {
         return try {
-            val art = openLibrary.find(book.title, book.author) ?: return null
-            val target = AtomicFile(downloadedCoverFile(book.id))
-            val stream = target.startWrite()
-            try {
-                stream.write(art.bytes)
-                target.finishWrite(stream)
-            } catch (error: IOException) {
-                target.failWrite(stream)
-                throw error
+            val art = withContext(Dispatchers.IO) { openLibrary.find(book.title, book.author) } ?: return null
+            // A deletion may have completed while the network request was in flight.
+            scanLock.withLock {
+                if (bookFor(request) == null) return null
+                withContext(Dispatchers.IO) {
+                    val target = AtomicFile(downloadedCoverFile(book.id))
+                    val stream = target.startWrite()
+                    try {
+                        stream.write(art.bytes)
+                        target.finishWrite(stream)
+                    } catch (error: IOException) {
+                        target.failWrite(stream)
+                        throw error
+                    }
+                }
             }
             art.ratio
         } catch (error: IOException) {
@@ -259,8 +350,11 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
-    private data class Entry(val uri: Uri, val name: String?, val type: String?, val size: Long, val modified: Long) {
+    private data class Entry(val uri: Uri, val name: String?, val type: String?, val size: Long, val modified: Long, val flags: Int = 0) {
         val isDirectory: Boolean get() = type == DocumentsContract.Document.MIME_TYPE_DIR
+        val isAudio get() = !isDirectory && name.orEmpty().substringAfterLast('.').lowercase() in AUDIO_EXTENSIONS
+        val isNamedCover get() = !isDirectory && name.orEmpty().lowercase() in COVER_NAMES
+        val canDelete get() = flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE != 0
         fun length(): Long = size
         fun lastModified(): Long = modified
     }
@@ -276,7 +370,7 @@ class LibraryRepository(private val context: Context) {
             currentCoroutineContext().ensureActive()
             if (depth > 32) throw IOException("Folders are nested too deeply")
             val files = children(folder.uri)
-            val audio = files.filter { it.name.orEmpty().substringAfterLast('.').lowercase() in AUDIO_EXTENSIONS }
+            val audio = files.filter { it.isAudio }
             if (audio.isNotEmpty()) {
                 val tracks = audio.sortedWith { a, b -> BookMath.naturalOrder.compare(a.name.orEmpty(), b.name.orEmpty()) }.map { file ->
                     currentCoroutineContext().ensureActive()
@@ -286,7 +380,7 @@ class LibraryRepository(private val context: Context) {
                 }
                 val id = folder.uri.toString()
                 val oldBook = previous.firstOrNull { it.id == id }
-                val coverFile = files.firstOrNull { it.name.orEmpty().lowercase() in setOf("cover.jpg", "cover.png", "folder.jpg", "folder.png") }
+                val coverFile = files.firstOrNull { it.isNamedCover }
                     ?: files.firstOrNull { it.type?.startsWith("image/") == true }
                 var author = oldBook?.author.orEmpty()
                 val coverFileUri = coverFile?.uri?.toString()
@@ -302,8 +396,8 @@ class LibraryRepository(private val context: Context) {
                             author = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)
                                 ?: reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
                             if (coverFile == null) reader.embeddedPicture?.let { bytes ->
-                                val coverDir = File(context.filesDir, "covers").apply { mkdirs() }
-                                val target = File(coverDir, UUID.nameUUIDFromBytes(id.toByteArray()).toString() + ".jpg")
+                                val target = embeddedCoverFile(id)
+                                target.parentFile?.mkdirs()
                                 target.writeBytes(bytes); cover = target.toURI().toString()
                             }
                         }
@@ -333,13 +427,14 @@ class LibraryRepository(private val context: Context) {
     private fun children(parent: Uri): List<Entry> {
         val childUri = DocumentsContract.buildChildDocumentsUriUsingTree(parent, DocumentsContract.getDocumentId(parent))
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_FLAGS)
         val cursor = context.contentResolver.query(childUri, columns, null, null, null)
             ?: throw IOException("The storage provider did not return the folder contents")
         return cursor.use {
             buildList {
                 while (it.moveToNext()) {
-                    add(Entry(DocumentsContract.buildDocumentUriUsingTree(parent, it.getString(0)), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4)))
+                    add(Entry(DocumentsContract.buildDocumentUriUsingTree(parent, it.getString(0)), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4), it.getInt(5)))
                 }
             }
         }
@@ -386,6 +481,7 @@ class LibraryRepository(private val context: Context) {
         key.removePrefix("progress:") to decodeProgress(JSONObject(preferences.getString(key, "{}")!!))
     }
     companion object {
+        private val COVER_NAMES = setOf("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.jpeg", "folder.png", "folder.webp")
         private const val METADATA_VERSION = 2
         val AUDIO_EXTENSIONS = setOf("mp3", "m4b", "m4a", "aac", "ogg", "opus", "flac", "wav", "mp4")
         fun encodeBooks(books: List<Book>): JSONArray = JSONArray().apply {

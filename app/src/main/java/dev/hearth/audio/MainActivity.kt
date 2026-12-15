@@ -3,7 +3,6 @@
 package dev.hearth.audio
 
 import android.content.ComponentName
-import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -124,7 +123,9 @@ fun Hearth(repo: LibraryRepository) {
         typography = Typography(headlineLarge = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif), headlineMedium = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif))) {
         val library by repo.state.collectAsStateWithLifecycle()
         val progress by repo.progress.collectAsStateWithLifecycle()
-        val playback by PlaybackService.state.collectAsStateWithLifecycle()
+        val livePlayback by PlaybackService.state.collectAsStateWithLifecycle()
+        var deletingPlayback by remember { mutableStateOf<PlaybackState?>(null) }
+        val playback = deletingPlayback ?: livePlayback
         val context = LocalContext.current
         var controller by remember { mutableStateOf<MediaController?>(null) }
         var screen by rememberSaveable { mutableStateOf("Library") }
@@ -145,6 +146,8 @@ fun Hearth(repo: LibraryRepository) {
             }
         }
         var dialog by rememberSaveable { mutableStateOf<String?>(null) }
+        var deleteTarget by remember { mutableStateOf<Book?>(null) }
+        val deletion by repo.deletion.collectAsStateWithLifecycle()
         var selectedId by rememberSaveable { mutableStateOf("") }
         val snackbar = remember { SnackbarHostState() }
         var snackbarBounds by remember { mutableStateOf(IntRect.Zero) }
@@ -182,7 +185,7 @@ fun Hearth(repo: LibraryRepository) {
         val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
                 try {
-                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.contentResolver.persistLibraryAccess(uri)
                     repo.setRoot(uri)
                 } catch (_: SecurityException) { scope.launch { snackbar.showSnackbar("Folder permission was not granted. Please choose it again.") } }
             }
@@ -219,6 +222,30 @@ fun Hearth(repo: LibraryRepository) {
                 returnScreen = "Library"
                 returnBookId = ""
             } else navigate(if (screen in listOf("Bookmarks", "Characters", "Chapters")) "Player" else "Library")
+        }
+        (deletion?.book ?: deleteTarget)?.let { target ->
+            DeleteBookDialog(target, repo.root, deleting = deletion != null, dismiss = { deleteTarget = null }, confirm = {
+                if (target.id == playback.bookId) deletingPlayback = playback
+                repo.deleteBook(target)
+            })
+        }
+        LaunchedEffect(deletion) {
+            val result = deletion ?: return@LaunchedEffect
+            if (result.running) return@LaunchedEffect
+            if (result.error == null) {
+                deletedBookmarks = ArrayList(deletedBookmarks.filterNot { it.bookId == result.book.id })
+                deletedCharacters = ArrayList(deletedCharacters.filterNot { it.bookId == result.book.id })
+                if (screen == "Player" && selectedId == result.book.id) {
+                    selectedId = ""
+                    returnBookId = ""
+                    returnScreen = "Library"
+                    navigate("Library")
+                }
+            }
+            deleteTarget = null
+            deletingPlayback = null
+            repo.dismissDeletion()
+            scope.launch { snackbar.showSnackbar(result.error ?: "Book deleted") }
         }
         LaunchedEffect(screen) {
             // Restore former full-screen lists as sheets after an app update.
@@ -281,7 +308,10 @@ fun Hearth(repo: LibraryRepository) {
                 }
             } else headerOverlay
             val pageScreen = visiblePage.screen
-            val pageBook = library.books.firstOrNull { it.id == visiblePage.bookId } ?: currentBook
+            // AnimatedContent can draw the outgoing page after the deletion result has been consumed.
+            val indexedBook = library.books.firstOrNull { it.id == visiblePage.bookId }
+            val originalBook = remember(visiblePage.bookId) { indexedBook ?: deletion?.book?.takeIf { it.id == visiblePage.bookId } }
+            val pageBook = indexedBook ?: originalBook?.takeIf { visiblePage != page || deletion?.book?.id == it.id } ?: currentBook
             val pageActive = pageBook != null && pageBook.id == currentBook?.id
             val pageProgress = progress[pageBook?.id] ?: BookProgress()
             val pagePlayback = playbackFor(pageBook, pageProgress)
@@ -311,8 +341,8 @@ fun Hearth(repo: LibraryRepository) {
                         IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                     }, actions = {
                         if (pageScreen == "Player" && pageActive) CastButton()
-                        if (pageScreen == "Player" && pageBook != null) BookStatusMenu(
-                            pageBook, pageProgress.status, ::setBookStatus, repo::retryCover,
+                        if (pageScreen == "Player" && pageBook != null) BookOptionsMenu(
+                            pageBook, pageProgress.status, ::setBookStatus, repo::retryCover, { deleteTarget = it },
                             fetchingCover = pageBook.id in library.fetchingCovers
                         )
                     })
@@ -333,7 +363,7 @@ fun Hearth(repo: LibraryRepository) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     when (pageScreen) {
                         "Library" -> libraryViewState.SaveableStateProvider("Library") {
-                            LibraryScreen(library, filteredBooks, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus, repo::retryCover,
+                            LibraryScreen(library, filteredBooks, progress, repo.root != null, { pickFolder.launch(repo.root) }, ::openPlayer, ::setBookStatus, repo::retryCover, { deleteTarget = it },
                                 libraryGrid, librarySort, listState, gridState, headerModifier = libraryHeader)
                         }
                         "Player" -> if (pageBook != null) PlayerScreen(pageBook, pagePlayback,
@@ -397,7 +427,7 @@ fun Hearth(repo: LibraryRepository) {
 }
 
 @Composable
-private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, retryCover: (Book) -> Unit, grid: Boolean, sort: String,
+private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, progress: Map<String, BookProgress>, hasFolder: Boolean, chooseFolder: () -> Unit, open: (Book) -> Unit, setBookStatus: (Book, String) -> Unit, retryCover: (Book) -> Unit, deleteBook: (Book) -> Unit, grid: Boolean, sort: String,
     listState: LazyListState, gridState: LazyGridState, headerModifier: Modifier) {
     Column(Modifier.fillMaxSize()) {
         Column(headerModifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -415,7 +445,7 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
                     Modifier.padding(top = 12.dp).widthIn(max = 320.dp), textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else if (!hasFolder || (library.books.isEmpty() && !library.scanning)) {
+        } else if (!hasFolder || library.books.isEmpty()) {
             EmptyState(if (hasFolder) "Your next chapter awaits" else "Make yourself at home", if (hasFolder) "Add audiobook folders here and they’ll appear automatically. MP3, M4B, FLAC, and more." else "Choose the folder where your audiobooks live. Your stories and listening progress stay on this device.", if (hasFolder) "Change folder" else "Choose audiobook folder", chooseFolder)
         } else {
             val books = remember(filteredBooks, progress, sort) {
@@ -430,7 +460,7 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
                             Cover(book, Modifier.fillMaxWidth().aspectRatio(book.coverRatio),
                                 progress = if (state.status == "Started") bookProgressFraction(book, state) else null,
                                 fetching = book.id in library.fetchingCovers)
-                            BookStatusMenu(book, state.status, setBookStatus, retryCover, book.id in library.fetchingCovers, onCover = true)
+                            BookOptionsMenu(book, state.status, setBookStatus, retryCover, deleteBook, book.id in library.fetchingCovers, onCover = true)
                         }
                         Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                         Text(state.status, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelSmall,
@@ -449,7 +479,7 @@ private fun LibraryScreen(library: LibraryState, filteredBooks: List<Book>, prog
                             Text("${BookMath.remaining(book.durationMs - BookMath.absolute(book, state.trackUri, state.positionMs), state.speed)} left", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             BookProgressBar(book, state, Modifier.padding(top = 8.dp))
                         }
-                        BookStatusMenu(book, state.status, setBookStatus, retryCover, book.id in library.fetchingCovers)
+                        BookOptionsMenu(book, state.status, setBookStatus, retryCover, deleteBook, book.id in library.fetchingCovers)
                     }
                 }
             }
@@ -471,7 +501,7 @@ private val BookStatuses = listOf("New", "Started", "Finished")
 private val LibraryStatuses = listOf("All") + BookStatuses
 
 @Composable
-private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String) -> Unit, retryCover: (Book) -> Unit, fetchingCover: Boolean, onCover: Boolean = false) {
+private fun BookOptionsMenu(book: Book, status: String, setStatus: (Book, String) -> Unit, retryCover: (Book) -> Unit, deleteBook: (Book) -> Unit, fetchingCover: Boolean, onCover: Boolean = false) {
     var expanded by remember(book.id) { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
@@ -497,13 +527,25 @@ private fun BookStatusMenu(book: Book, status: String, setStatus: (Book, String)
                         Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
                     } } else null)
             }
+            HorizontalDivider()
             if (book.cover == null && !fetchingCover) {
-                HorizontalDivider()
                 DropdownMenuItem(text = { Text("Retry cover art") }, onClick = {
                     expanded = false
                     retryCover(book)
                 }, leadingIcon = { Icon(Icons.Rounded.Refresh, null) })
             }
+            DropdownMenuItem(
+                text = { Text("Delete book") },
+                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                colors = MenuDefaults.itemColors(
+                    textColor = MaterialTheme.colorScheme.error,
+                    leadingIconColor = MaterialTheme.colorScheme.error
+                ),
+                onClick = {
+                    expanded = false
+                    deleteBook(book)
+                }
+            )
         }
     }
 }
